@@ -775,14 +775,22 @@ impl UrlValidator {
     }
 }
 
-/// Get a timestamp that expires after the specified duration from now.
+/// Get a timestamp that expires after the specified duration from now, saturating instead of
+/// overflowing.
 pub fn expires_in(duration: Duration) -> i64 {
-    OffsetDateTime::now_utc().unix_timestamp() + duration.whole_seconds()
+    OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .saturating_add(duration.whole_seconds())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expires_in_saturates() {
+        assert_eq!(expires_in(Duration::MAX), i64::MAX);
+    }
 
     fn well_known_url(entity_id: &str) -> String {
         EntityId::parse(entity_id)
