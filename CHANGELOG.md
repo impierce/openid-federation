@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/impierce/openid-federation/compare/v0.4.1...v0.5.0) - 2026-12-07
+
+### Other
+
+- [**breaking**] replace `chrono` with `time` ([#108](https://github.com/impierce/openid-federation/pull/108))
+- *(deps)* [**breaking**] bump `jsonwebtoken` to 12, `serde_json`, `url` ([#106](https://github.com/impierce/openid-federation/pull/106))
+
 ## [0.4.1](https://github.com/impierce/openid-federation/compare/v0.4.0...v0.4.1) - 2026-11-04
 
 ### Fixed
