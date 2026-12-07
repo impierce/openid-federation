@@ -323,7 +323,9 @@ impl Jwk {
                 let key_bytes = URL_SAFE_NO_PAD
                     .decode(k)
                     .map_err(|_| FederationError::InvalidMetadata("Invalid base64 in symmetric key".to_string()))?;
-                Ok(DecodingKey::from_secret(&key_bytes))
+                DecodingKey::from_secret(&key_bytes).map_err(|e| {
+                    FederationError::InvalidMetadata(format!("Failed to create symmetric decoding key: {}", e))
+                })
             }
             _ => Err(FederationError::InvalidMetadata(format!(
                 "Unsupported key type: {}",
@@ -358,7 +360,9 @@ impl Jwk {
                 let key_bytes = URL_SAFE_NO_PAD
                     .decode(k)
                     .map_err(|_| FederationError::InvalidMetadata("Invalid base64 in symmetric key".to_string()))?;
-                Ok(EncodingKey::from_secret(&key_bytes))
+                EncodingKey::from_secret(&key_bytes).map_err(|e| {
+                    FederationError::InvalidMetadata(format!("Failed to create symmetric encoding key: {}", e))
+                })
             }
             _ => Err(FederationError::InvalidMetadata(format!(
                 "Unsupported key type for encoding: {}",
