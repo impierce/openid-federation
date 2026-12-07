@@ -115,7 +115,7 @@ mod tests {
         });
         let mut header = Header::new(Algorithm::HS256);
         header.typ = Some("trust-mark+jwt".to_string());
-        encode(&header, &claims, &EncodingKey::from_secret(b"test_secret_key")).unwrap()
+        encode(&header, &claims, &EncodingKey::from_secret(b"test_secret_key").unwrap()).unwrap()
     }
 
     /// An Entity Configuration of `entity_id` holding one Trust Mark entry.
@@ -140,7 +140,7 @@ mod tests {
         );
 
         config.validate().unwrap();
-        let jwt = encode_entity_configuration(&config, &EncodingKey::from_secret(b"test_secret_key"));
+        let jwt = encode_entity_configuration(&config, &EncodingKey::from_secret(b"test_secret_key").unwrap());
         assert_eq!(
             EntityConfiguration::from_verified_jwt(&jwt, &entity_id, &[]).unwrap(),
             config
@@ -161,7 +161,7 @@ mod tests {
         let error = config.validate().unwrap_err().to_string();
         assert!(error.contains("trust-marks/member"), "{error}");
         assert!(error.contains("trust-marks/auditor"), "{error}");
-        let jwt = encode_entity_configuration(&config, &EncodingKey::from_secret(b"test_secret_key"));
+        let jwt = encode_entity_configuration(&config, &EncodingKey::from_secret(b"test_secret_key").unwrap());
         assert!(EntityConfiguration::from_verified_jwt(&jwt, &entity_id, &[]).is_err());
     }
 
@@ -252,7 +252,7 @@ mod tests {
         let mut header = Header::new(Algorithm::HS256);
         header.typ = Some("entity-statement+jwt".to_string());
         header.kid = Some("test-key-1".to_string());
-        let jwt = encode(&header, &claims, &EncodingKey::from_secret(b"test_secret_key")).unwrap();
+        let jwt = encode(&header, &claims, &EncodingKey::from_secret(b"test_secret_key").unwrap()).unwrap();
 
         let config = EntityConfiguration::from_verified_jwt(&jwt, &entity_id, &[]).unwrap();
 
@@ -448,7 +448,7 @@ mod tests {
         let federation_url = EntityId::parse(&format!("http://{}", federation_server.address())).unwrap();
 
         // Create test key for signing JWTs
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Step 1: Mock the leaf Entity Configuration
         let op_entity_config = create_op_entity_configuration(&op_url, &university_url);
@@ -565,7 +565,7 @@ mod tests {
         let client_url = EntityId::parse(&format!("http://{}", client_server.address())).unwrap();
         let federation_url = EntityId::parse(&format!("http://{}", federation_server.address())).unwrap();
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // === PART 1: Test Explicit Client Registration ===
 
@@ -1090,7 +1090,7 @@ mod tests {
         let intermediate_url = EntityId::parse(&format!("http://{}", intermediate_server.address())).unwrap();
         let anchor_url = EntityId::parse(&format!("http://{}", anchor_server.address())).unwrap(); // Ensure anchor URL is a valid URL string
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Create and mock the leaf entity configuration (with intermediate as authority hint)
         let leaf_config = EntityConfiguration::new(
@@ -1258,7 +1258,7 @@ mod tests {
                 jwks,
             );
 
-            let jwt = encode_subordinate_statement(&statement, &EncodingKey::from_secret(b"test_secret_key"));
+            let jwt = encode_subordinate_statement(&statement, &EncodingKey::from_secret(b"test_secret_key").unwrap());
 
             Mock::given(method("GET"))
                 .and(path("/federation_fetch_endpoint"))
@@ -1286,7 +1286,7 @@ mod tests {
         let trust_anchor_one_url = EntityId::parse(&format!("http://{}", trust_anchor_one_server.address())).unwrap();
         let trust_anchor_two_url = EntityId::parse(&format!("http://{}", trust_anchor_two_server.address())).unwrap();
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         let leaf_config = EntityConfiguration::new(
             leaf_url.clone(),
@@ -1548,7 +1548,7 @@ mod tests {
         let intermediate_url = EntityId::parse(&format!("http://{}", intermediate_server.address())).unwrap();
         let anchor_url = EntityId::parse("http://untrusted.anchor.local").unwrap(); // Not a real server
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Mock leaf with intermediate as authority hint
         let leaf_config = EntityConfiguration::new(
@@ -1631,7 +1631,7 @@ mod tests {
         let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
         let intermediate_url = EntityId::parse(&format!("http://{}", intermediate_server.address())).unwrap();
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Mock leaf with intermediate as authority hint
         let leaf_config = EntityConfiguration::new(
@@ -1712,7 +1712,7 @@ mod tests {
         let entity_a_url = EntityId::parse(&format!("http://{}", entity_a_server.address())).unwrap();
         let entity_b_url = EntityId::parse(&format!("http://{}", entity_b_server.address())).unwrap();
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         let mut entity_a_metadata = EntityMetadata::new();
         entity_a_metadata.federation_entity = Some(FederationEntityMetadata {
@@ -1911,7 +1911,7 @@ mod tests {
         use chrono::Utc;
 
         // Create a trust chain with multiple JWTs having different expiration times
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Create three statements with different expiration times
         let now = Utc::now().timestamp();

@@ -10,7 +10,7 @@ license = "Apache-2.0"
 cargo-fuzz = true
 
 [dependencies]
-jsonwebtoken = { version = "11.1", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }
 libfuzzer-sys = "0.4"
 openid-federation = { path = ".." }
 serde = "1.0"

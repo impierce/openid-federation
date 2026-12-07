@@ -262,7 +262,7 @@ mod tests {
     const TEST_SECRET: &str = "your-256-bit-secret-key-here-minimum-32-bytes!!!!";
 
     fn test_encoding_key() -> EncodingKey {
-        EncodingKey::from_secret(TEST_SECRET.as_bytes())
+        EncodingKey::from_secret(TEST_SECRET.as_bytes()).unwrap()
     }
 
     fn test_jwk_set() -> JwkSet {
@@ -678,7 +678,7 @@ mod tests {
         JwtProcessor::new()
             .sign_jwt(
                 claims,
-                &EncodingKey::from_secret(secret.as_bytes()),
+                &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
                 Algorithm::HS256,
                 JwtArtifactType::EntityStatement,
                 Some(kid.to_string()),
