@@ -302,7 +302,7 @@ async fn signing_refuses_a_typed_parameter_in_additional() {
     key.kid = Some("op-key".to_string());
     let mut jwks = JwkSet::new();
     jwks.add_key(key);
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let op = EntityId::parse("https://op.umu.se").unwrap();
 
     let mut metadata: EntityMetadata = serde_json::from_value(json!({ "openid_provider": figure_69() })).unwrap();
@@ -352,7 +352,7 @@ async fn assert_signing_refuses(metadata: EntityMetadata, message: &str) {
     key.kid = Some("key".to_string());
     let mut jwks = JwkSet::new();
     jwks.add_key(key);
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let entity = EntityId::parse("https://rp.example.org").unwrap();
 
     let mut configuration = EntityConfiguration::new(entity.clone(), jwks.clone(), now + 3600, now);

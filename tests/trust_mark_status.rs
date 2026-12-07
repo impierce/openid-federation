@@ -23,7 +23,7 @@ const ED25519_DER: &[u8] = include_bytes!("data/signer/ed25519.pkcs8.der");
 const SIRTFI: &str = "https://refeds.org/sirtfi";
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn entity(id: &str) -> EntityId {

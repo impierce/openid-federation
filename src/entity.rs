@@ -1,8 +1,8 @@
 //! Subordinate Statement and Entity Configuration structures.
 
-use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use time::{Duration, OffsetDateTime};
 use url::Url;
 
 use crate::types::STANDARD_POLICY_OPERATORS;
@@ -175,7 +175,7 @@ impl SubordinateStatement {
             ));
         }
 
-        if self.claims.exp < Utc::now().timestamp() {
+        if self.claims.exp < OffsetDateTime::now_utc().unix_timestamp() {
             return Err(FederationError::InvalidSubordinateStatement(
                 "Subordinate statement has expired".to_string(),
             ));
@@ -188,7 +188,7 @@ impl SubordinateStatement {
         }
 
         if let Some(nbf) = self.claims.nbf {
-            if nbf > Utc::now().timestamp() {
+            if nbf > OffsetDateTime::now_utc().unix_timestamp() {
                 return Err(FederationError::InvalidSubordinateStatement(
                     "Subordinate statement is not yet valid".to_string(),
                 ));
@@ -437,7 +437,7 @@ enum Expiry {
 /// Entity Configuration.
 ///
 /// ```
-/// use chrono::Duration;
+/// use time::Duration;
 /// use openid_federation::{EntityId, Jwk, JwkSet, SubordinateStatement};
 ///
 /// let mut key: Jwk = serde_json::from_value(serde_json::json!({
@@ -559,10 +559,12 @@ impl SubordinateStatementBuilder {
     ///
     /// [`FederationError::InvalidSubordinateStatement`] when no expiry was set or a check fails.
     pub fn build(self) -> FederationResult<SubordinateStatement> {
-        let iat = self.issued_at.unwrap_or_else(|| Utc::now().timestamp());
+        let iat = self
+            .issued_at
+            .unwrap_or_else(|| OffsetDateTime::now_utc().unix_timestamp());
         let exp = match self.expiry {
             Some(Expiry::At(exp)) => exp,
-            Some(Expiry::After(lifetime)) => iat.saturating_add(lifetime.num_seconds()),
+            Some(Expiry::After(lifetime)) => iat.saturating_add(lifetime.whole_seconds()),
             None => {
                 return Err(FederationError::InvalidSubordinateStatement(
                     "a Subordinate Statement needs an expiry: set expires_at or lifetime".to_string(),
@@ -752,14 +754,14 @@ impl EntityConfiguration {
             ));
         }
 
-        if self.claims.exp < Utc::now().timestamp() {
+        if self.claims.exp < OffsetDateTime::now_utc().unix_timestamp() {
             return Err(FederationError::InvalidSubordinateStatement(
                 "Entity configuration has expired".to_string(),
             ));
         }
 
         if let Some(nbf) = self.claims.nbf {
-            if nbf > Utc::now().timestamp() {
+            if nbf > OffsetDateTime::now_utc().unix_timestamp() {
                 return Err(FederationError::InvalidSubordinateStatement(
                     "Entity configuration is not yet valid".to_string(),
                 ));

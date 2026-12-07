@@ -3,20 +3,20 @@
 //! inside a Trust Chain, and the producer rules for `crit`, `metadata_policy_crit` and
 //! `source_endpoint` hold.
 
-use chrono::Duration;
 use jsonwebtoken::Algorithm;
 use openid_federation::{
     EntityConfiguration, EntityId, EntityMetadata, FederationEntityMetadata, InMemorySigner, Jwk, JwkSet,
     SubordinateStatement, SubordinateStatementBuilder, TrustChain,
 };
 use serde_json::json;
+use time::Duration;
 use url::Url;
 
 const EC_P256_DER: &[u8] = include_bytes!("data/signer/ec-p256.pkcs8.der");
 const EC_P256_JWK: &str = include_str!("data/signer/ec-p256.public.jwk.json");
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn jwks(kid: &str) -> JwkSet {
@@ -57,7 +57,7 @@ fn builder_sets_what_the_superior_registered() {
     assert_eq!(statement.jwks, jwks("op-key"));
     assert_eq!(
         statement.claims.exp - statement.claims.iat,
-        Duration::days(1).num_seconds()
+        Duration::days(1).whole_seconds()
     );
     assert_eq!(statement.source_endpoint.as_deref().map(Url::parse), Some(Ok(source)));
     assert_eq!(

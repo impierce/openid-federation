@@ -2,12 +2,12 @@
 //! test per combination rule of the standard operators, the example of Section 6.1.5, additional
 //! operators kept and round-tripped, and a critical operator that is not understood refused.
 
-use chrono::Duration;
 use openid_federation::{
     validate_metadata_policy, EntityId, FederationError, Jwk, JwkSet, MetadataPolicy, PolicyOperators,
     SubordinateStatement,
 };
 use serde_json::{json, Value};
+use time::Duration;
 
 const EC_P256_JWK: &str = include_str!("data/signer/ec-p256.public.jwk.json");
 
