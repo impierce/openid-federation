@@ -6,9 +6,9 @@ use super::{EndpointResponse, ErrorCode, ErrorResponse, JWK_SET_CONTENT_TYPE};
 use crate::{
     EntityId, FederationError, FederationResult, HistoricalKeys, JwkSet, KeyRecord, KeyState, KeyStore, Signer,
 };
-use chrono::Utc;
 use std::fmt;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 /// Serves an entity's retired and revoked Federation Entity Keys from its [`KeyStore`], as a
 /// `jwk-set+jwt` signed with its active key.
@@ -90,7 +90,7 @@ impl HistoricalKeysEndpoint {
                 })
             })
             .collect::<FederationResult<Vec<_>>>()?;
-        let jwt = HistoricalKeys::new(self.issuer.clone(), Utc::now().timestamp(), keys)
+        let jwt = HistoricalKeys::new(self.issuer.clone(), OffsetDateTime::now_utc().unix_timestamp(), keys)
             .sign(self.signer.as_ref())
             .await?;
         // A signer under the active `kid` but with another key would publish a set that no

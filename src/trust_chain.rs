@@ -8,8 +8,8 @@ use crate::{
     extract_claims_unverified, EntityConfiguration, EntityId, FederationError, FederationResult, JwtArtifactType,
     JwtProcessor, SubordinateStatement,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 /// Trust Chain as defined in the OpenID Federation specification.
 ///
@@ -72,16 +72,16 @@ impl TrustChain {
     ///
     /// # Returns
     /// `true` if the chain's minimum expiration time has passed, `false` otherwise.
-    pub fn is_expired_at(&self, now: DateTime<Utc>) -> FederationResult<bool> {
+    pub fn is_expired_at(&self, now: OffsetDateTime) -> FederationResult<bool> {
         let min_exp_timestamp = self.expiration_timestamp()?;
-        Ok(now.timestamp() >= min_exp_timestamp)
+        Ok(now.unix_timestamp() >= min_exp_timestamp)
     }
 
     /// Check if the trust chain is expired at the current time.
     ///
     /// This is a convenience wrapper that uses the current UTC time.
     pub fn is_expired(&self) -> FederationResult<bool> {
-        self.is_expired_at(Utc::now())
+        self.is_expired_at(OffsetDateTime::now_utc())
     }
 }
 
@@ -251,8 +251,8 @@ mod tests {
 
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use chrono::Duration;
     use jsonwebtoken::{Algorithm, EncodingKey};
+    use time::Duration;
     use url::Url;
     use wiremock::{
         matchers::{method, path, query_param},
@@ -295,7 +295,7 @@ mod tests {
     }
 
     fn future_expiration() -> i64 {
-        (chrono::Utc::now() + Duration::hours(1)).timestamp()
+        (time::OffsetDateTime::now_utc() + Duration::hours(1)).unix_timestamp()
     }
 
     fn build_federation_metadata(fetch_endpoint: Url) -> EntityMetadata {
@@ -329,7 +329,7 @@ mod tests {
             entity_id.clone(),
             test_jwk_set(),
             future_expiration(),
-            chrono::Utc::now().timestamp(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         );
 
         if let Some(hints) = authority_hints {
@@ -348,7 +348,7 @@ mod tests {
             issuer.clone(),
             subject.clone(),
             future_expiration(),
-            chrono::Utc::now().timestamp(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
             test_jwk_set(),
         )
     }
@@ -696,7 +696,7 @@ mod tests {
             entity_id.clone(),
             jwks,
             future_expiration(),
-            chrono::Utc::now().timestamp(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         );
         config.authority_hints = authority_hints;
         if let Some(endpoint) = fetch_endpoint {
@@ -710,7 +710,7 @@ mod tests {
             issuer.clone(),
             subject.clone(),
             future_expiration(),
-            chrono::Utc::now().timestamp(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
             subject_keys,
         )
     }

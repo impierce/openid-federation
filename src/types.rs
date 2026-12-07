@@ -592,7 +592,11 @@ impl TrustMarkStatusResponse {
                 "additional claim {name:?} is a claim the specification defines"
             )));
         }
-        if self.iat > chrono::Utc::now().timestamp().saturating_add(CLOCK_SKEW_LEEWAY) {
+        if self.iat
+            > time::OffsetDateTime::now_utc()
+                .unix_timestamp()
+                .saturating_add(CLOCK_SKEW_LEEWAY)
+        {
             return Err(invalid("it is issued in the future"));
         }
         Ok(())
@@ -669,7 +673,7 @@ fn validate_trust_mark_claims(
             "{kind} of type {trust_mark_type}: additional claim {name:?} is a claim the specification defines"
         )));
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     if iat > now.saturating_add(CLOCK_SKEW_LEEWAY) {
         return Err(FederationError::InvalidTrustMark(format!(
             "{kind} of type {trust_mark_type} is issued in the future"

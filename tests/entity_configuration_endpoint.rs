@@ -4,7 +4,6 @@
 //! a `server_error` when it cannot be signed.
 
 use async_trait::async_trait;
-use chrono::Duration;
 use jsonwebtoken::Algorithm;
 use openid_federation::{
     EntityConfiguration, EntityConfigurationEndpoint, EntityId, ErrorCode, ErrorResponse, FederationError,
@@ -12,6 +11,7 @@ use openid_federation::{
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use time::Duration;
 
 const EC_P256_DER: &[u8] = include_bytes!("data/signer/ec-p256.pkcs8.der");
 const EC_P256_JWK: &str = include_str!("data/signer/ec-p256.public.jwk.json");
@@ -101,9 +101,12 @@ async fn serves_an_entity_configuration_its_own_keys_verify() {
     assert_eq!(response.status, 200);
     assert_eq!(response.content_type, "application/entity-statement+jwt");
     let served = EntityConfiguration::from_verified_jwt(&response.body, &entity_id(), &[]).unwrap();
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     assert!((now - 5..=now).contains(&served.claims.iat), "iat is the signing time");
-    assert_eq!(served.claims.exp - served.claims.iat, Duration::hours(6).num_seconds());
+    assert_eq!(
+        served.claims.exp - served.claims.iat,
+        Duration::hours(6).whole_seconds()
+    );
 }
 
 #[tokio::test]
@@ -122,7 +125,7 @@ async fn cached_configuration_is_served_until_it_nears_exp() {
 
 /// Waits until the clock reads at least `timestamp`, in whole seconds as `iat` and `exp` count.
 async fn wait_until(timestamp: i64) {
-    while chrono::Utc::now().timestamp() < timestamp {
+    while time::OffsetDateTime::now_utc().unix_timestamp() < timestamp {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
@@ -134,7 +137,7 @@ async fn cached_configuration_is_re_signed_once_it_expires_within_the_refresh_ma
         .with_lifetime(Duration::seconds(3))
         .with_refresh_margin(Duration::seconds(1));
     // Start at the beginning of a second, so the requests below fall in the seconds they name.
-    wait_until(chrono::Utc::now().timestamp() + 1).await;
+    wait_until(time::OffsetDateTime::now_utc().unix_timestamp() + 1).await;
 
     let first = endpoint.handle().await;
     let exp = EntityConfiguration::from_verified_jwt(&first.body, &entity_id(), &[])
@@ -216,14 +219,10 @@ async fn signer_failure_is_a_server_error() {
 #[tokio::test]
 async fn lifetime_and_refresh_margin_are_checked() {
     for (lifetime, margin, message) in [
-        (
-            Duration::zero(),
-            Duration::zero(),
-            "lifetime must be at least one second",
-        ),
+        (Duration::ZERO, Duration::ZERO, "lifetime must be at least one second"),
         (
             Duration::milliseconds(500),
-            Duration::zero(),
+            Duration::ZERO,
             "lifetime must be at least one second",
         ),
         (

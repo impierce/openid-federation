@@ -14,7 +14,7 @@ const EC_P256_DER: &[u8] = include_bytes!("data/signer/ec-p256.pkcs8.der");
 const EC_P256_JWK: &str = include_str!("data/signer/ec-p256.public.jwk.json");
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn jwks(kid: &str) -> JwkSet {

@@ -4,12 +4,12 @@ use crate::{
     EndpointError, EntityConfiguration, EntityId, ErrorResponse, FederationError, FederationResult,
     SubordinateStatement, TrustChain,
 };
-use chrono::{Duration, Utc};
 use reqwest::Client;
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use time::{Duration, OffsetDateTime};
 use url::Url;
 
 use async_trait::async_trait;
@@ -777,7 +777,7 @@ impl UrlValidator {
 
 /// Get a timestamp that expires after the specified duration from now.
 pub fn expires_in(duration: Duration) -> i64 {
-    Utc::now().timestamp() + duration.num_seconds()
+    OffsetDateTime::now_utc().unix_timestamp() + duration.whole_seconds()
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ const LEAF: &str = "https://leaf.example.org";
 const ANCHOR: &str = "https://ta.example.org";
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn entity(id: &str) -> EntityId {

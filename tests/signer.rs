@@ -45,7 +45,7 @@ fn entity_statement_header(signer: &dyn Signer) -> Header {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 #[tokio::test]

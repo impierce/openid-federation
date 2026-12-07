@@ -16,7 +16,7 @@ const ED25519_JWK: &str = include_str!("data/signer/ed25519.public.jwk.json");
 const RSA_2048_JWK: &str = include_str!("data/signer/rsa-2048.public.jwk.json");
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn key(jwk: &str, kid: &str) -> Jwk {
@@ -62,7 +62,7 @@ async fn statement(keys: &FederationKeys) -> String {
         keys: vec![key(RSA_2048_JWK, "op-key")],
     };
     SubordinateStatement::builder(anchor_id(), leaf_id(), leaf_jwks)
-        .lifetime(chrono::Duration::hours(1))
+        .lifetime(time::Duration::hours(1))
         .build()
         .unwrap()
         .sign(keys.active_signer().as_ref())

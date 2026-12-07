@@ -2,9 +2,9 @@
 //! section, an excluded name winning over a permitted one, and names that are not fully qualified
 //! domain names refused before a Subordinate Statement is built or signed.
 
-use chrono::Duration;
 use jsonwebtoken::Algorithm;
 use openid_federation::{Constraints, EntityId, InMemorySigner, Jwk, JwkSet, NamingConstraints, SubordinateStatement};
+use time::Duration;
 
 const EC_P256_DER: &[u8] = include_bytes!("data/signer/ec-p256.pkcs8.der");
 const EC_P256_JWK: &str = include_str!("data/signer/ec-p256.public.jwk.json");
@@ -187,7 +187,7 @@ async fn subordinate_statement_with_malformed_naming_constraints_is_not_signed()
     key.kid = Some("op-key".to_string());
     let mut jwks = JwkSet::new();
     jwks.add_key(key);
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let statement = SubordinateStatement::new(
         entity("https://ta.example.org"),
         entity("https://op.example.org"),

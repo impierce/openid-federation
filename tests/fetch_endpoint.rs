@@ -4,7 +4,6 @@
 //! every request the endpoint cannot answer with a statement gets the recommended error.
 
 use async_trait::async_trait;
-use chrono::Duration;
 use jsonwebtoken::Algorithm;
 use openid_federation::{
     EndpointRequest, EndpointResponse, EntityConfiguration, EntityId, EntityMetadata, ErrorCode, ErrorResponse,
@@ -15,6 +14,7 @@ use openid_federation::{
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
+use time::Duration;
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
@@ -25,7 +25,7 @@ const ED25519_DER: &[u8] = include_bytes!("data/signer/ed25519.pkcs8.der");
 const ED25519_JWK: &str = include_str!("data/signer/ed25519.public.jwk.json");
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn jwks(jwk: &str, kid: &str) -> JwkSet {
@@ -199,7 +199,7 @@ async fn statement_carries_what_the_superior_registered() {
     assert_eq!(statement.source_endpoint.as_deref(), Some(fetch_url().as_str()));
     assert_eq!(
         statement.claims.exp - statement.claims.iat,
-        Duration::hours(2).num_seconds()
+        Duration::hours(2).whole_seconds()
     );
     assert!(statement.metadata_policy.unwrap().contains_key("openid_provider"));
 }

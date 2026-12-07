@@ -3,9 +3,9 @@
 
 use super::{EndpointRequest, EndpointResponse, ErrorCode, ErrorResponse, ENTITY_STATEMENT_CONTENT_TYPE};
 use crate::{EntityId, FederationError, FederationResult, Signer, SubordinateStore, UrlValidator};
-use chrono::Duration;
 use std::fmt;
 use std::sync::Arc;
+use time::Duration;
 use url::Url;
 
 /// Serves Subordinate Statements about the Immediate Subordinates in a [`SubordinateStore`],

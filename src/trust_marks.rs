@@ -246,7 +246,7 @@ fn check_unverified(jwt: &str, subject: &EntityId, issuer: &EntityId) -> Federat
         }
         .into());
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     if unverified.iat > now.saturating_add(CLOCK_SKEW_LEEWAY) {
         return Err(TrustMarkRejection::IssuedInFuture.into());
     }
