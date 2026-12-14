@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn test_time_utilities() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let future = expires_in(Duration::hours(1));
+        let future = expires_in(Duration::hours(1)).unwrap();
 
         assert!(future > now);
         assert!(future > time::OffsetDateTime::now_utc().unix_timestamp());
@@ -744,7 +744,7 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
+        let exp = expires_in(Duration::hours(24)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
@@ -823,7 +823,7 @@ mod tests {
     ) -> SubordinateStatement {
         let issuer = university_url.clone();
         let subject = op_url.clone();
-        let exp = expires_in(Duration::hours(1));
+        let exp = expires_in(Duration::hours(1)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut jwks = JwkSet::new();
@@ -840,7 +840,7 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
+        let exp = expires_in(Duration::hours(24)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
@@ -873,7 +873,7 @@ mod tests {
     ) -> SubordinateStatement {
         let issuer = federation_url.clone();
         let subject = university_url.clone();
-        let exp = expires_in(Duration::hours(1));
+        let exp = expires_in(Duration::hours(1)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut jwks = JwkSet::new();
@@ -887,7 +887,7 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
+        let exp = expires_in(Duration::hours(24)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
@@ -940,7 +940,7 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
+        let exp = expires_in(Duration::hours(24)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
@@ -1000,7 +1000,7 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
+        let exp = expires_in(Duration::hours(24)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
@@ -1049,7 +1049,7 @@ mod tests {
     ) -> SubordinateStatement {
         let issuer = federation_url.clone();
         let subject = client_url.clone();
-        let exp = expires_in(Duration::hours(1));
+        let exp = expires_in(Duration::hours(1)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut jwks = JwkSet::new();
@@ -1061,7 +1061,7 @@ mod tests {
     fn create_federation_statement_about_op(federation_url: &EntityId, op_url: &EntityId) -> SubordinateStatement {
         let issuer = federation_url.clone();
         let subject = op_url.clone();
-        let exp = expires_in(Duration::hours(1));
+        let exp = expires_in(Duration::hours(1)).unwrap();
         let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut jwks = JwkSet::new();
@@ -1100,7 +1100,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![intermediate_url.clone()]);
@@ -1144,7 +1144,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata(intermediate_metadata)
@@ -1169,7 +1169,7 @@ mod tests {
         let subordinate_stmt = SubordinateStatement::new(
             intermediate_url.clone(),
             leaf_url.clone(),
-            expires_in(Duration::hours(1)),
+            expires_in(Duration::hours(1)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
             intermediate_signing_jwks,
         );
@@ -1209,7 +1209,7 @@ mod tests {
         let anchor_subordinate_stmt = SubordinateStatement::new(
             anchor_url.clone(),
             intermediate_url.clone(),
-            expires_in(Duration::hours(1)),
+            expires_in(Duration::hours(1)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
             anchor_signing_jwks,
         );
@@ -1253,7 +1253,7 @@ mod tests {
             let statement = SubordinateStatement::new(
                 issuer.clone(),
                 subject.clone(),
-                expires_in(Duration::hours(1)),
+                expires_in(Duration::hours(1)).unwrap(),
                 time::OffsetDateTime::now_utc().unix_timestamp(),
                 jwks,
             );
@@ -1295,7 +1295,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![intermediate_one_url.clone(), intermediate_two_url.clone()]);
@@ -1317,7 +1317,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata({
@@ -1362,7 +1362,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata({
@@ -1407,7 +1407,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata({
@@ -1451,7 +1451,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata({
@@ -1558,7 +1558,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![intermediate_url.clone()]);
@@ -1583,7 +1583,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![anchor_url.clone()]);
@@ -1641,7 +1641,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![intermediate_url.clone()]);
@@ -1666,7 +1666,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![EntityId::parse("http://anchor.local").unwrap()]);
@@ -1779,7 +1779,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata(entity_a_metadata)
@@ -1824,7 +1824,7 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
+            expires_in(Duration::hours(24)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata(entity_b_metadata)
@@ -1848,7 +1848,7 @@ mod tests {
         let statement_b_about_a = SubordinateStatement::new(
             entity_b_url.clone(),
             entity_a_url.clone(),
-            expires_in(Duration::hours(1)),
+            expires_in(Duration::hours(1)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
             entity_b_signing_jwks,
         );
@@ -1871,7 +1871,7 @@ mod tests {
         let statement_a_about_b = SubordinateStatement::new(
             entity_a_url.clone(),
             entity_b_url.clone(),
-            expires_in(Duration::hours(1)),
+            expires_in(Duration::hours(1)).unwrap(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
             entity_a_signing_jwks,
         );

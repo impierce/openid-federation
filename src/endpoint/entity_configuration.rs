@@ -133,8 +133,9 @@ impl EntityConfigurationEndpoint {
     ///
     /// # Errors
     ///
-    /// [`FederationError::Configuration`] for a lifetime under one second or a negative
-    /// refresh margin, and the errors of [`EntityConfiguration::sign`].
+    /// [`FederationError::Configuration`] for a lifetime under one second or one whose `exp`
+    /// does not fit a Unix timestamp, or a negative refresh margin, and the errors of
+    /// [`EntityConfiguration::sign`].
     ///
     /// Reference: OpenID Federation 1.0 - Section 9.2 Federation Entity Configuration Response
     /// (<https://openid.net/specs/openid-federation-1_0.html#section-9.2>)

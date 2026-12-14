@@ -564,7 +564,11 @@ impl SubordinateStatementBuilder {
             .unwrap_or_else(|| OffsetDateTime::now_utc().unix_timestamp());
         let exp = match self.expiry {
             Some(Expiry::At(exp)) => exp,
-            Some(Expiry::After(lifetime)) => iat.saturating_add(lifetime.whole_seconds()),
+            Some(Expiry::After(lifetime)) => iat.checked_add(lifetime.whole_seconds()).ok_or_else(|| {
+                FederationError::InvalidSubordinateStatement(format!(
+                    "iat ({iat}) plus the lifetime {lifetime} does not fit a Unix timestamp"
+                ))
+            })?,
             None => {
                 return Err(FederationError::InvalidSubordinateStatement(
                     "a Subordinate Statement needs an expiry: set expires_at or lifetime".to_string(),
