@@ -522,7 +522,7 @@ mod tests {
             .await;
 
         // Now simulate the LIGO Wiki (Relying Party/verifier) discovering the leaf metadata
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
         let op_entity_id = op_url.clone();
         let federation_entity_id = federation_url.clone();
 
@@ -663,7 +663,7 @@ mod tests {
 
         // === Test Execution ===
 
-        let federation_client = FederationClient::new();
+        let federation_client = FederationClient::new().allow_insecure_http();
 
         // Test 1: Verify we can fetch the leaf configuration (needed for both registration methods)
         let op_entity_id = op_url.clone();
@@ -679,23 +679,25 @@ mod tests {
         );
 
         // Test 3: Build trust chains for both leaf and client (for automatic registration)
-        let op_trust_chain = TrustChain::try_new(
+        let op_trust_chain = TrustChain::verify(
             vec![
                 op_config_response.unwrap(),
                 federation_op_jwt,
                 federation_config_jwt.clone(),
             ],
             &[],
+            true,
         )
         .unwrap();
 
-        let client_trust_chain = TrustChain::try_new(
+        let client_trust_chain = TrustChain::verify(
             vec![
                 client_config_response.unwrap(),
                 federation_client_jwt,
                 federation_config_jwt,
             ],
             &[],
+            true,
         )
         .unwrap();
 
@@ -1228,7 +1230,7 @@ mod tests {
             .await;
 
         // Perform discovery
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
         let leaf_entity_id = leaf_url.clone();
 
         let result = client.discover_trust_chain(&leaf_entity_id, Some(&[anchor_url])).await;
@@ -1504,10 +1506,10 @@ mod tests {
             encode(&federation_header(), &trust_anchor_one_config, &encoding_key).unwrap(),
         ];
 
-        let manual_result = TrustChain::try_new(manual_chain, &[]);
+        let manual_result = TrustChain::verify(manual_chain, &[], true);
         assert!(manual_result.is_ok(), "manual chain validation: {:?}", manual_result);
 
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
         let result = client.discover_all_trust_chains(&leaf_url).await;
 
         assert!(result.is_ok(), "result: {:?}", result);
@@ -1601,7 +1603,7 @@ mod tests {
             .await;
 
         // Perform discovery with a different trusted anchor
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
         let leaf_entity_id = leaf_url.clone();
         let trusted_anchors = vec![EntityId::parse("http://different.anchor.local").unwrap()]; // Different anchor
 
@@ -1685,7 +1687,7 @@ mod tests {
             .await;
 
         // Perform discovery
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
         let leaf_entity_id = leaf_url.clone();
         let trusted_anchors = vec![EntityId::parse("http://anchor.local").unwrap()];
 
@@ -1889,7 +1891,7 @@ mod tests {
             .await;
 
         // Perform discovery - should detect the loop
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
         let entity_a_id = entity_a_url.clone();
         let trusted_anchors = vec![EntityId::parse("http://trusted.anchor.local").unwrap()]; // Non-existent anchor
 
@@ -1927,7 +1929,7 @@ mod tests {
 
         // Statement 1: Short expiration (this will be the minimum)
         let stmt1 = EntityConfiguration::new(
-            EntityId::parse("http://entity1.local").unwrap(),
+            EntityId::parse("https://entity1.local").unwrap(),
             jwks.clone(),
             short_exp,
             now,
@@ -1937,8 +1939,8 @@ mod tests {
 
         // Statement 2: Medium expiration (subordinate statement)
         let stmt2 = SubordinateStatement::new(
-            EntityId::parse("http://entity3.local").unwrap(),
-            EntityId::parse("http://entity1.local").unwrap(),
+            EntityId::parse("https://entity3.local").unwrap(),
+            EntityId::parse("https://entity1.local").unwrap(),
             medium_exp,
             now,
             jwks.clone(),
@@ -1947,7 +1949,7 @@ mod tests {
         let jwt2 = encode(&federation_header(), &stmt2, &encoding_key).unwrap();
 
         // Statement 3: Long expiration (trust anchor configuration)
-        let stmt3 = EntityConfiguration::new(EntityId::parse("http://entity3.local").unwrap(), jwks, long_exp, now);
+        let stmt3 = EntityConfiguration::new(EntityId::parse("https://entity3.local").unwrap(), jwks, long_exp, now);
 
         let jwt3 = encode(&federation_header(), &stmt3, &encoding_key).unwrap();
 

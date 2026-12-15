@@ -320,6 +320,115 @@ async fn ancestor_allowed_entity_types_removes_types_the_superior_allows() {
     );
 }
 
+/// Section 6.2.3: the Immediate Superior's `allowed_entity_types` removes an Entity Type that an
+/// ancestor's `allowed_entity_types` lists.
+#[tokio::test]
+async fn superior_allowed_entity_types_removes_types_an_ancestor_allows() {
+    let chain = vec![
+        entity_configuration(json!({
+            "authority_hints": ["https://ia.example.org"],
+            "iss": "https://rp.example.org",
+            "sub": "https://rp.example.org",
+            "metadata": {
+                "federation_entity": { "organization_name": "Example RP" },
+                "openid_relying_party": { "redirect_uris": ["https://rp.example.org/callback"] }
+            }
+        }))
+        .await,
+        subordinate_statement(json!({
+            "iss": "https://ia.example.org",
+            "sub": "https://rp.example.org",
+            "constraints": { "allowed_entity_types": ["openid_provider"] }
+        }))
+        .await,
+        subordinate_statement(json!({
+            "iss": "https://ta.example.org",
+            "sub": "https://ia.example.org",
+            "constraints": { "allowed_entity_types": ["openid_relying_party"] }
+        }))
+        .await,
+        entity_configuration(json!({ "iss": "https://ta.example.org", "sub": "https://ta.example.org" })).await,
+    ];
+    let resolved = TrustChain::try_new(chain, &[]).unwrap();
+    assert_eq!(
+        serde_json::to_value(resolved.metadata()).unwrap(),
+        json!({ "federation_entity": { "organization_name": "Example RP" } })
+    );
+}
+
+/// Section 3.1.1: only the Immediate Superior's `metadata` applies to the subject; an ancestor's
+/// `metadata` is about the entity below it, not about the subject.
+#[tokio::test]
+async fn only_the_immediate_superior_metadata_applies() {
+    let chain = vec![
+        entity_configuration(json!({
+            "authority_hints": ["https://ia.example.org"],
+            "iss": "https://rp.example.org",
+            "sub": "https://rp.example.org",
+            "metadata": {
+                "openid_relying_party": {
+                    "redirect_uris": ["https://rp.example.org/callback"],
+                    "client_name": "Subject's name"
+                }
+            }
+        }))
+        .await,
+        subordinate_statement(json!({
+            "iss": "https://ia.example.org",
+            "sub": "https://rp.example.org",
+            "metadata": { "openid_relying_party": { "client_name": "Immediate Superior's name" } }
+        }))
+        .await,
+        subordinate_statement(json!({
+            "iss": "https://ta.example.org",
+            "sub": "https://ia.example.org",
+            "metadata": { "openid_relying_party": { "client_name": "Trust Anchor's name", "client_uri": "https://ta.example.org" } }
+        }))
+        .await,
+        entity_configuration(json!({ "iss": "https://ta.example.org", "sub": "https://ta.example.org" })).await,
+    ];
+    let resolved = TrustChain::try_new(chain, &[]).unwrap();
+    assert_eq!(
+        serde_json::to_value(resolved.metadata()).unwrap(),
+        json!({
+            "openid_relying_party": {
+                "redirect_uris": ["https://rp.example.org/callback"],
+                "client_name": "Immediate Superior's name"
+            }
+        })
+    );
+}
+
+/// Section 6.1.4: the Immediate Superior's `metadata` applies before the metadata policy, so the
+/// policy checks the value the Superior set, not the subject's.
+#[tokio::test]
+async fn superior_metadata_applies_before_the_policy() {
+    let chain = chain_under_anchor(
+        json!({
+            "openid_relying_party": {
+                "redirect_uris": ["https://rp.example.org/callback"],
+                "client_name": "B"
+            }
+        }),
+        json!({
+            "metadata": { "openid_relying_party": { "client_name": "A" } },
+            "metadata_policy": { "openid_relying_party": { "client_name": { "one_of": ["A"] } } }
+        }),
+    )
+    .await;
+    let resolved = TrustChain::try_new(chain, &[]).unwrap();
+    assert_eq!(
+        resolved
+            .metadata()
+            .openid_relying_party
+            .as_ref()
+            .unwrap()
+            .client_name
+            .as_deref(),
+        Some("A")
+    );
+}
+
 /// Section 6.1.4.1: an Intermediate's policy that conflicts with the Trust Anchor's makes the
 /// chain invalid.
 #[tokio::test]

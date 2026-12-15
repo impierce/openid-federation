@@ -258,6 +258,12 @@ impl FederationEntityMetadata {
     /// Reference: OpenID Federation 1.0 - Section 5.1.1 Federation Entity
     /// (<https://openid.net/specs/openid-federation-1_0.html#section-5.1.1>)
     pub fn validate(&self) -> FederationResult<()> {
+        self.check(false)
+    }
+
+    /// [`validate`](Self::validate), accepting `http` federation endpoints as well when
+    /// `allow_insecure_http` is set.
+    pub(crate) fn check(&self, allow_insecure_http: bool) -> FederationResult<()> {
         if let Some(name) = self
             .additional
             .keys()
@@ -268,7 +274,7 @@ impl FederationEntityMetadata {
             )));
         }
         for (name, url) in self.endpoints() {
-            UrlValidator::validate_endpoint_url(url)
+            UrlValidator::check_endpoint_url(url, allow_insecure_http)
                 .map_err(|err| FederationError::InvalidMetadata(format!("{name} {url}: {err}")))?;
         }
         if self

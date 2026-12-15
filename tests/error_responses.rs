@@ -37,6 +37,7 @@ async fn fetch_reads_the_error_response() {
     let fetch_endpoint = Url::parse(&format!("{}/fetch", server.uri())).unwrap();
     let subject = EntityId::parse("https://op.example.org").unwrap();
     let error = FederationClient::new()
+        .allow_insecure_http()
         .fetch_subordinate_statement(&fetch_endpoint, &subject)
         .await
         .unwrap_err();
@@ -70,7 +71,13 @@ async fn non_json_error_body_still_reports_the_status() {
         .await;
 
     let list_endpoint = Url::parse(&format!("{}/list", server.uri())).unwrap();
-    let error = endpoint_error(FederationClient::new().list_entities(&list_endpoint).await.unwrap_err());
+    let error = endpoint_error(
+        FederationClient::new()
+            .allow_insecure_http()
+            .list_entities(&list_endpoint)
+            .await
+            .unwrap_err(),
+    );
 
     assert_eq!(error.status, 502);
     assert_eq!(error.response, None);
@@ -92,6 +99,7 @@ async fn configuration_endpoint_errors_are_reported_too() {
     let entity_id = EntityId::parse(&server.uri()).unwrap();
     let error = endpoint_error(
         FederationClient::new()
+            .allow_insecure_http()
             .fetch_entity_configuration(&entity_id)
             .await
             .unwrap_err(),
@@ -125,6 +133,7 @@ async fn custom_http_client_returns_every_status() {
     let subject = EntityId::parse("https://op.example.org").unwrap();
     let error = endpoint_error(
         FederationClient::with_http_client(Unauthorized)
+            .allow_insecure_http()
             .fetch_subordinate_statement(&fetch_endpoint, &subject)
             .await
             .unwrap_err(),
@@ -158,6 +167,7 @@ async fn truncated_error_body_still_reports_the_status() {
     let fetch_endpoint = Url::parse(&format!("http://{address}/fetch")).unwrap();
     let subject = EntityId::parse("https://op.example.org").unwrap();
     let error = FederationClient::new()
+        .allow_insecure_http()
         .fetch_subordinate_statement(&fetch_endpoint, &subject)
         .await
         .unwrap_err();
@@ -186,6 +196,7 @@ async fn oversized_error_body_is_discarded() {
     let fetch_endpoint = Url::parse(&format!("{}/fetch", server.uri())).unwrap();
     let subject = EntityId::parse("https://op.example.org").unwrap();
     let error = FederationClient::new()
+        .allow_insecure_http()
         .fetch_subordinate_statement(&fetch_endpoint, &subject)
         .await
         .unwrap_err();
@@ -219,7 +230,9 @@ async fn stalled_error_body_ends_at_the_deadline() {
     let client = ReqwestHttpClient::new().with_timeout(std::time::Duration::from_millis(300));
     let error = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        FederationClient::with_http_client(client).fetch_subordinate_statement(&fetch_endpoint, &subject),
+        FederationClient::with_http_client(client)
+            .allow_insecure_http()
+            .fetch_subordinate_statement(&fetch_endpoint, &subject),
     )
     .await
     .expect("the deadline ends the stalled read")
@@ -247,6 +260,7 @@ async fn error_body_of_exactly_the_limit_is_parsed() {
     let subject = EntityId::parse("https://op.example.org").unwrap();
     let error = endpoint_error(
         FederationClient::new()
+            .allow_insecure_http()
             .fetch_subordinate_statement(&fetch_endpoint, &subject)
             .await
             .unwrap_err(),
@@ -277,6 +291,7 @@ async fn custom_http_client_success_is_any_2xx() {
     let fetch_endpoint = Url::parse("https://ta.example.org/fetch").unwrap();
     let subject = EntityId::parse("https://op.example.org").unwrap();
     let body = FederationClient::with_http_client(Created)
+        .allow_insecure_http()
         .fetch_subordinate_statement(&fetch_endpoint, &subject)
         .await
         .unwrap();

@@ -273,15 +273,19 @@ pub fn apply_metadata_policy(metadata: &EntityMetadata, policy: &MetadataPolicy)
         Ok(other) => return Err(policy_error(format!("metadata is not a JSON object: {other}"))),
         Err(error) => return Err(policy_error(format!("metadata does not serialize: {error}"))),
     };
-    apply_metadata_policy_to_json(json, policy)
+    apply_metadata_policy_to_json(json, policy, false)
 }
 
 /// [`apply_metadata_policy`] on metadata in its JSON form, which need not be complete before
 /// the policy is applied, as Trust Chain resolution requires: a superior's metadata or policy
 /// may supply what the subject's Entity Configuration leaves out. The result must be complete.
+///
+/// `allow_insecure_http` accepts `http` federation endpoints in the result as well, see
+/// [`FederationClient::allow_insecure_http`](crate::FederationClient::allow_insecure_http).
 pub(crate) fn apply_metadata_policy_to_json(
     mut json: Map<String, Value>,
     policy: &MetadataPolicy,
+    allow_insecure_http: bool,
 ) -> FederationResult<EntityMetadata> {
     let mut entity_types: Vec<&String> = policy.keys().collect();
     entity_types.sort();
@@ -319,7 +323,7 @@ pub(crate) fn apply_metadata_policy_to_json(
         }
     })?;
     if let Some(federation_entity) = &resolved.federation_entity {
-        federation_entity.validate().map_err(|error| {
+        federation_entity.check(allow_insecure_http).map_err(|error| {
             policy_error(format!(
                 "federation_entity: the Resolved Metadata is not valid federation_entity metadata: {error}"
             ))

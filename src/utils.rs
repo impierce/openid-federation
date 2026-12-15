@@ -208,10 +208,15 @@ pub struct TrustChainDiscoveryFailure {
 /// The client understands no extension claims unless told so with
 /// [`with_understood_claims`](Self::with_understood_claims), so a statement that lists one in
 /// `crit` fails verification (Section 13.4).
+///
+/// The client fetches only `https` URLs, and every Trust Chain it builds must use `https`
+/// Entity Identifiers and federation endpoints, unless
+/// [`allow_insecure_http`](Self::allow_insecure_http) permits `http` as well.
 #[derive(Clone)]
 pub struct FederationClient {
     http_client: Arc<dyn HttpClient>,
     understood_claims: Vec<String>,
+    allow_insecure_http: bool,
 }
 
 impl FederationClient {
@@ -232,7 +237,23 @@ impl FederationClient {
         Self {
             http_client: client,
             understood_claims: Vec::new(),
+            allow_insecure_http: false,
         }
+    }
+
+    /// Permit `http` wherever the client otherwise requires `https`: in the URLs it fetches, and
+    /// in the Entity Identifiers and federation endpoints of the Trust Chains it builds.
+    ///
+    /// OpenID Federation 1.0 requires `https` for both, so only use this for tests and local
+    /// development, never against a real federation.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 1.2 Terminology (Entity Identifier) and
+    /// Section 5.1.1 Federation Entity
+    /// (<https://openid.net/specs/openid-federation-1_0.html#section-5.1.1>)
+    #[must_use]
+    pub fn allow_insecure_http(mut self) -> Self {
+        self.allow_insecure_http = true;
+        self
     }
 
     /// The extension claims the application understands and processes, which a statement may
@@ -265,7 +286,11 @@ impl FederationClient {
     }
 
     /// `GET` `url` and return the body of a 2xx response, or [`FederationError::Endpoint`].
+    ///
+    /// Every request of the client goes through here, so this is where a URL that is not `https`
+    /// is refused, see [`allow_insecure_http`](Self::allow_insecure_http).
     async fn fetch_text(&self, url: Url) -> FederationResult<String> {
+        require_https(&url, self.allow_insecure_http)?;
         self.http_client.get(url.clone()).await?.into_success_body(url)
     }
 
@@ -334,6 +359,9 @@ impl FederationClient {
     /// 3. For each superior, fetching their configuration and subordinate statement
     /// 4. Recursively discovering superiors until reaching a trusted anchor
     ///
+    /// A superior whose path fails, including a path whose chain fails [`TrustChain::try_new`]
+    /// because its metadata does not resolve, is skipped for the next authority hint.
+    ///
     /// # Arguments
     /// * `start_entity_id` - Starting entity for discovery.
     /// * `trusted_anchors` - Optional set of trusted anchor entity IDs (federation roots).
@@ -381,15 +409,7 @@ impl FederationClient {
         };
 
         self.discover_recursive(start_entity_id, &trusted_anchors, &mut visited, &mut chain)
-            .await?;
-
-        if chain.is_empty() {
-            return Err(FederationError::EntityResolution(
-                "No trust chain found to any trusted anchor".to_string(),
-            ));
-        }
-
-        TrustChain::try_new(chain, &self.understood_claims())
+            .await
     }
 
     /// Discover every authenticated trust chain reachable from a starting entity.
@@ -452,16 +472,20 @@ impl FederationClient {
 
     /// Recursively discover one anchored trust chain by traversing superiors.
     ///
-    /// Keep this function separate from `discover_all_recursive`: anchored discovery has
-    /// fail-fast behavior and stronger errors, while the all-chains variant is best-effort
-    /// and should continue exploring even when individual branches fail.
+    /// Returns the first chain that reaches a trusted anchor and passes [`TrustChain::try_new`].
+    /// A superior that cannot be resolved, or whose path ends in a chain that does not verify or
+    /// whose metadata does not resolve, is skipped for the next authority hint.
+    ///
+    /// Keep this function separate from `discover_all_recursive`: anchored discovery stops at the
+    /// first valid chain and reports the last failure, while the all-chains variant walks every
+    /// branch and records each failure.
     fn discover_recursive<'a>(
         &'a self,
         entity_id: &'a EntityId,
         trusted_anchors: &'a [EntityId],
         visited: &'a mut HashSet<EntityId>,
         chain: &'a mut Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = FederationResult<()>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = FederationResult<TrustChain>> + Send + 'a>> {
         Box::pin(async move {
             if visited.contains(entity_id) {
                 return Err(FederationError::EntityResolution(format!(
@@ -470,95 +494,109 @@ impl FederationClient {
                 )));
             }
             visited.insert(entity_id.clone());
+            let entry_len = chain.len();
 
-            // Binds the fetched document to `entity_id`, so that a trusted anchor's entry in the
-            // chain is really the configuration served by (and self-signed by) that anchor.
-            let (config_jwt, config) = self.resolve_entity_configuration(entity_id).await?;
-            // Superiors are asked about the entity under the identifier it publishes, which may be
-            // spelled differently from `entity_id`, e.g. from an authority hint with a trailing `/`.
-            let subject_id = &config.claims.sub;
-            let is_root = chain.is_empty();
-            let is_trusted_anchor = trusted_anchors.contains(entity_id);
-            if is_root || is_trusted_anchor {
-                chain.push(config_jwt);
-            }
+            let result = self.discover_from(entity_id, trusted_anchors, visited, chain).await;
 
-            if is_trusted_anchor {
-                return Ok(());
-            }
+            // Backtrack, so that a sibling branch may pass through this entity again.
+            chain.truncate(entry_len);
+            visited.remove(entity_id);
+            result
+        })
+    }
 
-            let authority_hints = config.authority_hints.ok_or_else(|| {
-                FederationError::EntityResolution(format!("Entity {} has no authority hints", entity_id))
-            })?;
+    /// The body of `discover_recursive` for `entity_id`, which the caller marked as visited.
+    async fn discover_from(
+        &self,
+        entity_id: &EntityId,
+        trusted_anchors: &[EntityId],
+        visited: &mut HashSet<EntityId>,
+        chain: &mut Vec<String>,
+    ) -> FederationResult<TrustChain> {
+        // Binds the fetched document to `entity_id`, so that a trusted anchor's entry in the
+        // chain is really the configuration served by (and self-signed by) that anchor.
+        let (config_jwt, config) = self.resolve_entity_configuration(entity_id).await?;
+        // Superiors are asked about the entity under the identifier it publishes, which may be
+        // spelled differently from `entity_id`, e.g. from an authority hint with a trailing `/`.
+        let subject_id = &config.claims.sub;
+        let is_root = chain.is_empty();
+        let is_trusted_anchor = trusted_anchors.contains(entity_id);
+        if is_root || is_trusted_anchor {
+            chain.push(config_jwt);
+        }
 
-            if authority_hints.is_empty() {
-                return Err(FederationError::EntityResolution(format!(
-                    "Entity {} has empty authority hints",
-                    entity_id
-                )));
-            }
+        if is_trusted_anchor {
+            return TrustChain::verify(chain.clone(), &self.understood_claims(), self.allow_insecure_http);
+        }
 
-            let mut last_error: Option<String> = None;
-            for superior_id in authority_hints.iter() {
-                let (_, superior_config) = match self.resolve_entity_configuration(superior_id).await {
-                    Ok(resolved) => resolved,
-                    Err(err) => {
-                        last_error = Some(format!(
-                            "Failed to resolve superior {} configuration: {}",
-                            superior_id, err
-                        ));
-                        continue;
-                    }
-                };
+        let authority_hints = config
+            .authority_hints
+            .ok_or_else(|| FederationError::EntityResolution(format!("Entity {} has no authority hints", entity_id)))?;
 
-                let fetch_endpoint = superior_config
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.federation_entity())
-                    .and_then(|f| f.federation_fetch_endpoint.clone())
-                    .ok_or_else(|| {
-                        FederationError::EntityResolution(format!(
-                            "Superior {} has no federation_fetch_endpoint",
-                            superior_id
-                        ))
-                    })?;
+        if authority_hints.is_empty() {
+            return Err(FederationError::EntityResolution(format!(
+                "Entity {} has empty authority hints",
+                entity_id
+            )));
+        }
 
-                let (subordinate_jwt, _) = match self
-                    .resolve_subordinate_statement(superior_id, &superior_config.jwks, &fetch_endpoint, subject_id)
-                    .await
-                {
-                    Ok(resolved) => resolved,
-                    Err(err) => {
-                        last_error = Some(format!(
-                            "Failed to resolve subordinate statement from {} for {} via {}: {}",
-                            superior_id, entity_id, fetch_endpoint, err
-                        ));
-                        continue;
-                    }
-                };
+        let mut last_error: Option<String> = None;
+        for superior_id in authority_hints.iter() {
+            let (_, superior_config) = match self.resolve_entity_configuration(superior_id).await {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    last_error = Some(format!(
+                        "Failed to resolve superior {} configuration: {}",
+                        superior_id, err
+                    ));
+                    continue;
+                }
+            };
 
-                let rollback_len = chain.len();
-                chain.push(subordinate_jwt);
+            let Some(fetch_endpoint) = superior_config
+                .metadata
+                .as_ref()
+                .and_then(|m| m.federation_entity())
+                .and_then(|f| f.federation_fetch_endpoint.clone())
+            else {
+                last_error = Some(format!("Superior {} has no federation_fetch_endpoint", superior_id));
+                continue;
+            };
 
-                match self
-                    .discover_recursive(superior_id, trusted_anchors, visited, chain)
-                    .await
-                {
-                    Ok(()) => return Ok(()),
-                    Err(err) => {
-                        last_error = Some(err.to_string());
-                        chain.truncate(rollback_len);
-                        continue;
-                    }
+            let (subordinate_jwt, _) = match self
+                .resolve_subordinate_statement(superior_id, &superior_config.jwks, &fetch_endpoint, subject_id)
+                .await
+            {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    last_error = Some(format!(
+                        "Failed to resolve subordinate statement from {} for {} via {}: {}",
+                        superior_id, entity_id, fetch_endpoint, err
+                    ));
+                    continue;
+                }
+            };
+
+            let rollback_len = chain.len();
+            chain.push(subordinate_jwt);
+
+            match self
+                .discover_recursive(superior_id, trusted_anchors, visited, chain)
+                .await
+            {
+                Ok(trust_chain) => return Ok(trust_chain),
+                Err(err) => {
+                    last_error = Some(err.to_string());
+                    chain.truncate(rollback_len);
                 }
             }
+        }
 
-            let details = last_error.map(|e| format!(" Last error: {}", e)).unwrap_or_default();
-            Err(FederationError::EntityResolution(format!(
-                "No superior for {} could establish a path to a trusted anchor.{}",
-                entity_id, details
-            )))
-        })
+        let details = last_error.map(|e| format!(" Last error: {}", e)).unwrap_or_default();
+        Err(FederationError::EntityResolution(format!(
+            "No superior for {} could establish a path to a trusted anchor.{}",
+            entity_id, details
+        )))
     }
 
     /// Recursively discover all authenticated trust chains by traversing every superior branch.
@@ -601,7 +639,7 @@ impl FederationClient {
                     // Trust Anchor may also act as an Intermediate Entity in another federation
                     // (Section 4.1), and which anchors to trust is the caller's decision.
                     chain.push(config_jwt);
-                    match TrustChain::try_new(chain.clone(), &self.understood_claims()) {
+                    match TrustChain::verify(chain.clone(), &self.understood_claims(), self.allow_insecure_http) {
                         Ok(trust_chain) => discovery.chains.push(trust_chain),
                         Err(error) => discovery.failures.push(TrustChainDiscoveryFailure {
                             entity_id: entity_id.clone(),
@@ -750,8 +788,14 @@ impl UrlValidator {
     /// Reference: OpenID Federation 1.0 - Section 5.1.1 Federation Entity
     /// (<https://openid.net/specs/openid-federation-1_0.html#section-5.1.1>)
     pub fn validate_endpoint_url(url: &Url) -> FederationResult<()> {
+        Self::check_endpoint_url(url, false)
+    }
+
+    /// [`validate_endpoint_url`](Self::validate_endpoint_url), accepting `http` as well when
+    /// `allow_insecure_http` is set.
+    pub(crate) fn check_endpoint_url(url: &Url, allow_insecure_http: bool) -> FederationResult<()> {
         // Endpoint must use HTTPS
-        if url.scheme() != "https" {
+        if !(url.scheme() == "https" || allow_insecure_http && url.scheme() == "http") {
             return Err(FederationError::Configuration(
                 "Endpoint URL must use HTTPS scheme".to_string(),
             ));
@@ -772,6 +816,17 @@ impl UrlValidator {
         }
 
         Ok(())
+    }
+}
+
+/// Refuses `url` unless it uses `https`, or `http` while `allow_insecure_http` is set.
+pub(crate) fn require_https(url: &Url, allow_insecure_http: bool) -> FederationResult<()> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if allow_insecure_http => Ok(()),
+        scheme => Err(FederationError::Configuration(format!(
+            "{url} uses {scheme}, but only https is allowed"
+        ))),
     }
 }
 

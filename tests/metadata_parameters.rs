@@ -4,9 +4,9 @@
 
 use jsonwebtoken::Algorithm;
 use openid_federation::{
-    apply_metadata_policy, EntityConfiguration, EntityId, EntityMetadata, EntityType, FederationError, InMemorySigner,
-    Jwk, JwkSet, MetadataPolicy, OauthAuthorizationServerMetadata, OpenIdConnectProviderMetadata,
-    OpenIdConnectRelyingPartyMetadata, StatementMetadata,
+    apply_metadata_policy, EntityConfiguration, EntityId, EntityMetadata, EntityType, FederationEntityMetadata,
+    FederationError, InMemorySigner, Jwk, JwkSet, MetadataPolicy, OauthAuthorizationServerMetadata,
+    OpenIdConnectProviderMetadata, OpenIdConnectRelyingPartyMetadata, StatementMetadata,
 };
 use serde_json::{json, Value};
 
@@ -359,29 +359,40 @@ fn statement_metadata_refuses_a_typed_parameter_in_additional() {
 }
 
 /// An `extensions` member named after a typed Entity Type would replace the typed member once
-/// serialized, so converting to `StatementMetadata` and applying a policy refuse it.
+/// serialized, so converting to `StatementMetadata` and applying a policy refuse it, whether or
+/// not the typed member is set.
 #[test]
 fn extensions_named_after_a_typed_entity_type_are_refused() {
-    let mut metadata: EntityMetadata = serde_json::from_value(json!({
+    let with_typed_member: EntityMetadata = serde_json::from_value(json!({
         "openid_relying_party": { "redirect_uris": ["https://rp.example.org/callback"] }
     }))
     .unwrap();
-    metadata.extensions.insert(
-        "openid_relying_party".to_string(),
-        json!({ "redirect_uris": ["https://other.example.org/callback"] }),
-    );
-    let errors = [
-        StatementMetadata::try_from(metadata.clone()).unwrap_err(),
-        apply_metadata_policy(&metadata, &MetadataPolicy::new()).unwrap_err(),
-    ];
-    for error in errors {
-        assert!(matches!(error, FederationError::InvalidMetadata(_)), "{error:?}");
-        assert!(
-            error
-                .to_string()
-                .contains("openid_relying_party is a typed Entity Type and must not appear in extensions"),
-            "{error}"
-        );
+    let cases = [
+        "federation_entity",
+        "openid_provider",
+        "openid_relying_party",
+        "oauth_authorization_server",
+        "oauth_resource",
+        "oauth_client",
+    ]
+    .into_iter()
+    .map(|entity_type| (entity_type, EntityMetadata::new()))
+    .chain([("openid_relying_party", with_typed_member)]);
+    for (entity_type, mut metadata) in cases {
+        metadata.extensions.insert(entity_type.to_string(), json!({}));
+        let errors = [
+            StatementMetadata::try_from(metadata.clone()).unwrap_err(),
+            apply_metadata_policy(&metadata, &MetadataPolicy::new()).unwrap_err(),
+        ];
+        for error in errors {
+            assert!(matches!(error, FederationError::InvalidMetadata(_)), "{error:?}");
+            assert!(
+                error.to_string().contains(&format!(
+                    "{entity_type} is a typed Entity Type and must not appear in extensions"
+                )),
+                "{error}"
+            );
+        }
     }
 }
 
@@ -400,6 +411,23 @@ fn with_federation_entity_refuses_a_typed_parameter_in_additional() {
         error
             .to_string()
             .contains("federation_fetch_endpoint is a typed federation_entity parameter"),
+        "{error}"
+    );
+
+    // The typed field is not set, and the name in `additional` is refused all the same.
+    let mut federation_entity = FederationEntityMetadata::default();
+    federation_entity.additional.insert(
+        "federation_list_endpoint".to_string(),
+        json!("https://other.example.org/list"),
+    );
+    let error = StatementMetadata::new()
+        .with_federation_entity(federation_entity)
+        .unwrap_err();
+    assert!(matches!(error, FederationError::InvalidMetadata(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("federation_list_endpoint is a typed federation_entity parameter"),
         "{error}"
     );
 }

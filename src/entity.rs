@@ -601,7 +601,8 @@ impl SubordinateStatementBuilder {
 /// so its federation endpoints use `https` without a fragment, and
 /// `endpoint_auth_signing_alg_values_supported` does not list `none`. The other members are
 /// JSON objects as [`StatementMetadata`] holds them, so no parameter can appear twice. Like the
-/// Entity Identifier check, it runs when signing only.
+/// Entity Identifier check, it runs when signing; of a statement fetched from another entity,
+/// [`TrustChain::try_new`](crate::TrustChain::try_new) checks the scheme only.
 ///
 /// Reference: OpenID Federation 1.0 - Section 5.1.1
 /// (<https://openid.net/specs/openid-federation-1_0.html#section-5.1.1>)
@@ -613,8 +614,8 @@ fn validate_metadata_for_signing(metadata: Option<&StatementMetadata>) -> Federa
 }
 
 /// Checks `iss` and `sub` of a statement this crate is about to sign: each Entity Identifier uses
-/// `https`, has a host and has no fragment. The check runs when signing only; statements fetched
-/// from other entities are not held to it.
+/// `https`, has a host and has no fragment. The check runs when signing; of a statement fetched
+/// from another entity, [`TrustChain::try_new`](crate::TrustChain::try_new) checks the scheme only.
 ///
 /// Reference: OpenID Federation 1.0 - Section 1.2 Terminology, Entity Identifier
 /// (<https://openid.net/specs/openid-federation-1_0.html#section-1.2>)
