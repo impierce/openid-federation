@@ -432,6 +432,37 @@ fn with_federation_entity_refuses_a_typed_parameter_in_additional() {
     );
 }
 
+/// Section 5: no metadata parameter may be `null`, in any Entity Type, so a `null` member cannot
+/// be confused with an omitted one.
+#[test]
+fn statement_metadata_refuses_null_parameters() {
+    for (entity_type, parameter) in [
+        ("federation_entity", "organization_name"),
+        ("openid_relying_party", "client_name"),
+        ("wallet_provider", "example"),
+    ] {
+        let error =
+            serde_json::from_value::<StatementMetadata>(json!({ entity_type: { parameter: null } })).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{entity_type}.{parameter} is null")),
+            "{error}"
+        );
+    }
+
+    let mut federation_entity = FederationEntityMetadata::default();
+    federation_entity.additional.insert("example".to_string(), Value::Null);
+    let error = StatementMetadata::new()
+        .with_federation_entity(federation_entity)
+        .unwrap_err();
+    assert!(matches!(error, FederationError::InvalidMetadata(_)), "{error:?}");
+    assert!(
+        error.to_string().contains("federation_entity.example is null"),
+        "{error}"
+    );
+}
+
 /// Section 3.1.1: a statement's `metadata` claim may hold only some of an Entity Type's
 /// parameters, so it parses and round-trips; reading it as types needs it complete.
 #[test]

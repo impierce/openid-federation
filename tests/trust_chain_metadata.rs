@@ -429,6 +429,41 @@ async fn superior_metadata_applies_before_the_policy() {
     );
 }
 
+/// Section 6.1.4.2: a policy compares the values as signed. A host-only URL keeps its spelling,
+/// though a parsed `Url` would gain a trailing `/`, whether the subject or its Superior states it.
+#[tokio::test]
+async fn policies_compare_federation_entity_values_as_signed() {
+    let policy = json!({ "federation_entity": { "logo_uri": { "one_of": ["https://rp.example.org"] } } });
+    for (subject, superior) in [
+        (
+            json!({ "logo_uri": "https://rp.example.org" }),
+            json!({ "metadata_policy": policy }),
+        ),
+        (
+            json!({}),
+            json!({
+                "metadata": { "federation_entity": { "logo_uri": "https://rp.example.org" } },
+                "metadata_policy": policy
+            }),
+        ),
+    ] {
+        let chain = chain_under_anchor(json!({ "federation_entity": subject }), superior).await;
+        let resolved = TrustChain::try_new(chain, &[]).unwrap();
+        assert_eq!(
+            resolved
+                .metadata()
+                .federation_entity
+                .as_ref()
+                .unwrap()
+                .logo_uri
+                .as_ref()
+                .unwrap()
+                .host_str(),
+            Some("rp.example.org")
+        );
+    }
+}
+
 /// Section 6.1.4.1: an Intermediate's policy that conflicts with the Trust Anchor's makes the
 /// chain invalid.
 #[tokio::test]

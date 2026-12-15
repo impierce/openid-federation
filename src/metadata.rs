@@ -856,16 +856,21 @@ impl Default for EntityMetadata {
 /// the Resolved Metadata of a Trust Chain, [`TrustChain::metadata`](crate::TrustChain::metadata),
 /// is complete [`EntityMetadata`].
 ///
-/// `federation_entity` is held as [`FederationEntityMetadata`], since all its parameters are
-/// optional and discovery reads its endpoints. Every other member is held as the JSON object it
-/// is; [`to_entity_metadata`](Self::to_entity_metadata) reads them as their types.
+/// Every member is held as the JSON object it is, with its values as stated, so a metadata policy
+/// compares them as signed. `federation_entity` is also read as [`FederationEntityMetadata`],
+/// since all its parameters are optional and discovery reads its endpoints;
+/// [`to_entity_metadata`](Self::to_entity_metadata) reads the others as their types. No
+/// parameter may be `null` (Section 5).
 ///
 /// Reference: OpenID Federation 1.0 - Section 3.1.1
 /// <https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatementMetadata {
+    /// The `federation_entity` member read as its type.
     federation_entity: Option<FederationEntityMetadata>,
-    others: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// Every member as stated, `federation_entity` included, so that Trust Chain resolution
+    /// applies policies to the values that were signed, not to a re-serialized `Url`.
+    members: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
 }
 
 impl StatementMetadata {
@@ -905,13 +910,13 @@ impl StatementMetadata {
         entity_type: &str,
         parameters: serde_json::Map<String, serde_json::Value>,
     ) -> FederationResult<Self> {
+        reject_null_parameters(entity_type, &parameters)?;
         if entity_type == "federation_entity" {
-            let federation_entity = serde_json::from_value(serde_json::Value::Object(parameters))
+            let federation_entity = serde_json::from_value(serde_json::Value::Object(parameters.clone()))
                 .map_err(|error| FederationError::InvalidMetadata(format!("federation_entity: {error}")))?;
             self.federation_entity = Some(federation_entity);
-        } else {
-            self.others.insert(entity_type.to_string(), parameters);
         }
+        self.members.insert(entity_type.to_string(), parameters);
         Ok(self)
     }
 
@@ -928,6 +933,9 @@ impl StatementMetadata {
             &FEDERATION_ENTITY_PARAMETERS,
             &federation_entity.additional,
         )?;
+        let parameters = federation_entity_json(&federation_entity);
+        reject_null_parameters("federation_entity", &parameters)?;
+        self.members.insert("federation_entity".to_string(), parameters);
         self.federation_entity = Some(federation_entity);
         Ok(self)
     }
@@ -939,18 +947,12 @@ impl StatementMetadata {
 
     /// The parameters stated for `entity_type`, if any.
     pub fn parameters(&self, entity_type: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
-        if entity_type == "federation_entity" {
-            return self.federation_entity.as_ref().map(federation_entity_json);
-        }
-        self.others.get(entity_type).cloned()
+        self.members.get(entity_type).cloned()
     }
 
     /// Whether the statement has a member for `entity_type`.
     pub fn has_entity_type(&self, entity_type: &EntityType) -> bool {
-        match entity_type {
-            EntityType::FederationEntity => self.federation_entity.is_some(),
-            other => self.others.contains_key(&entity_type_identifier(other)),
-        }
+        self.members.contains_key(&entity_type_identifier(entity_type))
     }
 
     /// The Entity Types the statement has a member for, the standard ones first, in the order of
@@ -966,7 +968,7 @@ impl StatementMetadata {
         ];
         let standard_names: Vec<String> = standard.iter().map(entity_type_identifier).collect();
         let others = self
-            .others
+            .members
             .keys()
             .filter(|name| !standard_names.contains(name))
             .map(|name| EntityType::Other(name.clone()));
@@ -978,19 +980,13 @@ impl StatementMetadata {
             .collect()
     }
 
-    /// The metadata as a JSON object, one member per Entity Type.
+    /// The metadata as a JSON object, one member per Entity Type, each with the parameter values
+    /// as stated.
     pub fn to_json(&self) -> serde_json::Map<String, serde_json::Value> {
-        let mut json = serde_json::Map::new();
-        if let Some(federation_entity) = &self.federation_entity {
-            json.insert(
-                "federation_entity".to_string(),
-                serde_json::Value::Object(federation_entity_json(federation_entity)),
-            );
-        }
-        for (entity_type, parameters) in &self.others {
-            json.insert(entity_type.clone(), serde_json::Value::Object(parameters.clone()));
-        }
-        json
+        self.members
+            .iter()
+            .map(|(entity_type, parameters)| (entity_type.clone(), serde_json::Value::Object(parameters.clone())))
+            .collect()
     }
 
     /// Reads every member as its Entity Type's metadata.
@@ -1003,6 +999,24 @@ impl StatementMetadata {
     pub fn to_entity_metadata(&self) -> FederationResult<EntityMetadata> {
         serde_json::from_value(serde_json::Value::Object(self.to_json()))
             .map_err(|error| FederationError::InvalidMetadata(format!("the metadata is not complete: {error}")))
+    }
+}
+
+/// Refuses a metadata parameter whose value is `null`, which Section 5 prohibits so that a member
+/// with a `null` value cannot be confused with an omitted one. The `value` policy operator may be
+/// `null`; that removes a parameter and is not metadata.
+///
+/// Reference: OpenID Federation 1.0 - Section 5 Metadata
+/// (<https://openid.net/specs/openid-federation-1_0.html#section-5>)
+fn reject_null_parameters(
+    entity_type: &str,
+    parameters: &serde_json::Map<String, serde_json::Value>,
+) -> FederationResult<()> {
+    match parameters.iter().find(|(_, value)| value.is_null()) {
+        Some((name, _)) => Err(FederationError::InvalidMetadata(format!(
+            "{entity_type}.{name} is null, which metadata must not use"
+        ))),
+        None => Ok(()),
     }
 }
 
