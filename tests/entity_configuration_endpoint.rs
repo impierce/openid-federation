@@ -217,6 +217,23 @@ async fn signer_failure_is_a_server_error() {
 }
 
 #[tokio::test]
+async fn refresh_margin_beyond_any_exp_re_signs_every_time() {
+    let signer = Counting::new(signer());
+    let endpoint = EntityConfigurationEndpoint::new(configuration(), signer.clone())
+        .with_lifetime(Duration::hours(1))
+        .with_refresh_margin(Duration::MAX);
+
+    endpoint.handle().await;
+    endpoint.handle().await;
+
+    assert_eq!(
+        signer.calls(),
+        2,
+        "the cached configuration is always within the refresh margin"
+    );
+}
+
+#[tokio::test]
 async fn lifetime_and_refresh_margin_are_checked() {
     for (lifetime, margin, message) in [
         (Duration::ZERO, Duration::ZERO, "lifetime must be at least one second"),
@@ -230,6 +247,7 @@ async fn lifetime_and_refresh_margin_are_checked() {
             Duration::seconds(-1),
             "refresh margin must not be negative",
         ),
+        (Duration::MAX, Duration::ZERO, "does not fit a Unix timestamp"),
     ] {
         let endpoint = EntityConfigurationEndpoint::new(configuration(), Arc::new(signer()))
             .with_lifetime(lifetime)

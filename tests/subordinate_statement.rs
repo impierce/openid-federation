@@ -78,6 +78,15 @@ fn builder_needs_an_expiry_after_iat() {
 }
 
 #[test]
+fn builder_refuses_a_lifetime_beyond_any_unix_timestamp() {
+    let error = SubordinateStatement::builder(anchor_id(), leaf_id(), jwks("op-key"))
+        .lifetime(Duration::MAX)
+        .build()
+        .unwrap_err();
+    assert!(error.to_string().contains("does not fit a Unix timestamp"), "{error}");
+}
+
+#[test]
 fn issuer_and_subject_differ() {
     let error = SubordinateStatement::builder(anchor_id(), anchor_id(), jwks("ta-key"))
         .lifetime(Duration::hours(1))

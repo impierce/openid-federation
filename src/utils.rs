@@ -776,13 +776,28 @@ impl UrlValidator {
 }
 
 /// Get a timestamp that expires after the specified duration from now.
-pub fn expires_in(duration: Duration) -> i64 {
-    OffsetDateTime::now_utc().unix_timestamp() + duration.whole_seconds()
+///
+/// # Errors
+///
+/// [`FederationError::Configuration`] when the timestamp does not fit an `i64`.
+pub fn expires_in(duration: Duration) -> FederationResult<i64> {
+    OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .checked_add(duration.whole_seconds())
+        .ok_or_else(|| {
+            FederationError::Configuration(format!("an expiry {duration} from now does not fit a Unix timestamp"))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expires_in_refuses_an_expiry_beyond_any_unix_timestamp() {
+        let error = expires_in(Duration::MAX).unwrap_err();
+        assert!(error.to_string().contains("does not fit a Unix timestamp"), "{error}");
+    }
 
     fn well_known_url(entity_id: &str) -> String {
         EntityId::parse(entity_id)

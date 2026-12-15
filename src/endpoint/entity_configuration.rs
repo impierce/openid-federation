@@ -133,8 +133,9 @@ impl EntityConfigurationEndpoint {
     ///
     /// # Errors
     ///
-    /// [`FederationError::Configuration`] for a lifetime under one second or a negative
-    /// refresh margin, and the errors of [`EntityConfiguration::sign`].
+    /// [`FederationError::Configuration`] for a lifetime under one second or one whose `exp`
+    /// does not fit a Unix timestamp, or a negative refresh margin, and the errors of
+    /// [`EntityConfiguration::sign`].
     ///
     /// Reference: OpenID Federation 1.0 - Section 9.2 Federation Entity Configuration Response
     /// (<https://openid.net/specs/openid-federation-1_0.html#section-9.2>)
@@ -162,14 +163,19 @@ impl EntityConfigurationEndpoint {
         let mut cached = self.cached.lock().await;
         let now = OffsetDateTime::now_utc().unix_timestamp();
         if let Some(signed) = cached.as_ref() {
-            if now + self.refresh_margin.whole_seconds() < signed.exp {
+            if now.saturating_add(self.refresh_margin.whole_seconds()) < signed.exp {
                 return Ok(signed.jwt.clone());
             }
         }
 
         let mut configuration = self.configuration.clone();
         configuration.claims.iat = now;
-        configuration.claims.exp = now + self.lifetime.whole_seconds();
+        configuration.claims.exp = now.checked_add(self.lifetime.whole_seconds()).ok_or_else(|| {
+            FederationError::Configuration(format!(
+                "the Entity Configuration lifetime {} does not fit a Unix timestamp",
+                self.lifetime
+            ))
+        })?;
         let jwt = configuration.sign(self.signer.as_ref()).await?;
         *cached = Some(SignedConfiguration {
             jwt: jwt.clone(),
