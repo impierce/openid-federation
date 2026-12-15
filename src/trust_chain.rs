@@ -1789,7 +1789,7 @@ mod tests {
 
     /// An entity may list any number of authority hints. Discovery charges every Superior it tries
     /// before fetching, also one that cannot be reached, and tries no further hint once the budget
-    /// is spent.
+    /// is spent, while its error still names every hint it tried.
     #[tokio::test]
     async fn anchored_discovery_bounds_authority_hints() {
         let leaf_server = MockServer::start().await;
@@ -1798,7 +1798,7 @@ mod tests {
         let hints: Vec<EntityId> = (0..300)
             .map(|index| EntityId::parse(&format!("http://{}/s{index}", superiors_server.address())).unwrap())
             .collect();
-        let leaf_config = build_entity_configuration(&leaf_url, Some(hints), None);
+        let leaf_config = build_entity_configuration(&leaf_url, Some(hints.clone()), None);
         mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
 
         let anchor = EntityId::parse("https://anchor.example.test").unwrap();
@@ -1807,9 +1807,19 @@ mod tests {
             .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor)))
             .await
             .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("stopped after trying 256 superiors"), "{message}");
         assert!(
-            error.to_string().contains("stopped after trying 256 superiors"),
-            "{error}"
+            message.contains(&format!("superior {} configuration", hints[0])),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("superior {} configuration", hints[255])),
+            "{message}"
+        );
+        assert!(
+            !message.contains(&format!("superior {} configuration", hints[256])),
+            "{message}"
         );
         assert_eq!(superiors_server.received_requests().await.unwrap().len(), 256);
     }

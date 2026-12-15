@@ -586,11 +586,12 @@ impl FederationClient {
             // Paths that meet again at a Superior each continue above it, so their number may grow
             // with every Superior that several paths share, and an entity may list any number of
             // hints. Every try is charged before its fetches, and once the budget is spent no
-            // sibling is tried either.
+            // sibling is tried either; the error still names every path tried so far.
             if search.tries_left == 0 {
-                return Err(FederationError::EntityResolution(format!(
+                failures.push(format!(
                     "Trust chain discovery stopped after trying {MAX_SUPERIOR_TRIES} superiors"
-                )));
+                ));
+                break;
             }
             search.tries_left -= 1;
 
