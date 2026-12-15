@@ -41,14 +41,14 @@ use openid_federation::{
     EntityConfiguration, EntityId, SubordinateStatement, JwkSet, FederationEntityMetadata,
     EntityMetadata, TrustChain
 };
-use chrono::{Duration, Utc};
+use time::{Duration, OffsetDateTime};
 use url::Url;
 
 // Create an entity configuration
 let entity_id = EntityId::parse("https://example.com")?;
 let jwks = JwkSet::new();
-let exp = Utc::now() + Duration::hours(24);
-let iat = Utc::now();
+let exp = (OffsetDateTime::now_utc() + Duration::hours(24)).unix_timestamp();
+let iat = OffsetDateTime::now_utc().unix_timestamp();
 
 let mut config = EntityConfiguration::new(entity_id, jwks, exp, iat);
 

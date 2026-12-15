@@ -20,7 +20,7 @@ const RSA_2048_DER: &[u8] = include_bytes!("data/signer/rsa-2048.pkcs1.der");
 const RSA_2048_JWK: &str = include_str!("data/signer/rsa-2048.public.jwk.json");
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn key(jwk: &str, kid: &str) -> Jwk {

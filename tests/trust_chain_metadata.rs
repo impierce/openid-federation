@@ -26,7 +26,7 @@ fn jwks() -> Value {
 
 /// `claims` with fresh `iat` and `exp` and the test key as `jwks`.
 fn with_test_claims(mut claims: Value) -> Value {
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     claims["iat"] = json!(now);
     claims["exp"] = json!(now + 3600);
     claims["jwks"] = jwks();

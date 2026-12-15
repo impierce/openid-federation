@@ -6,10 +6,10 @@ use super::{
     JSON_CONTENT_TYPE,
 };
 use crate::{EntityId, FederationResult, TrustMarkStatus, TrustMarkStore};
-use chrono::Utc;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 /// Lists the entities that hold an active Trust Mark of a type in a [`TrustMarkStore`].
 ///
@@ -82,7 +82,7 @@ impl TrustMarkedEntitiesEndpoint {
             (Err(error), _) | (_, Err(error)) => return Ok(error.to_endpoint_response()),
         };
 
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let issued = self
             .trust_marks
             .trust_marks(Some(trust_mark_type), sub.as_ref())

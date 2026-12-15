@@ -190,7 +190,7 @@ impl TimeClaims {
     fn validate(&self, validation: &Validation) -> FederationResult<()> {
         use jsonwebtoken::errors::{Error, ErrorKind};
 
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let leeway = i64::try_from(validation.leeway).unwrap_or(i64::MAX);
 
         for (claim, value) in [("exp", self.exp), ("nbf", self.nbf)] {
@@ -667,7 +667,7 @@ mod tests {
     }
 
     fn create_test_claims() -> TestClaims {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         TestClaims {
             iss: "https://example.com".to_string(),
             sub: "https://example.com".to_string(),
@@ -678,7 +678,7 @@ mod tests {
 
     fn create_test_key() -> (EncodingKey, String) {
         let secret = "your-256-bit-secret-key-here-minimum-32-bytes!!!!";
-        let key = EncodingKey::from_secret(secret.as_bytes());
+        let key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
         (key, secret.to_string())
     }
 
@@ -711,7 +711,7 @@ mod tests {
             .unwrap();
         processor.verify_jwt(
             &token,
-            &DecodingKey::from_secret(secret.as_bytes()),
+            &DecodingKey::from_secret(secret.as_bytes()).unwrap(),
             Algorithm::HS256,
             JwtArtifactType::EntityStatement,
         )
@@ -726,21 +726,21 @@ mod tests {
 
     #[test]
     fn test_verify_jwt_accepts_a_non_integer_exp() {
-        let exp = chrono::Utc::now().timestamp() as f64 + 3600.5;
+        let exp = time::OffsetDateTime::now_utc().unix_timestamp() as f64 + 3600.5;
 
         assert!(verify_entity_statement(serde_json::json!({ "exp": exp })).is_ok());
     }
 
     #[test]
     fn test_verify_jwt_accepts_an_exp_within_the_leeway() {
-        let exp = chrono::Utc::now().timestamp() - 30;
+        let exp = time::OffsetDateTime::now_utc().unix_timestamp() - 30;
 
         assert!(verify_entity_statement(serde_json::json!({ "exp": exp })).is_ok());
     }
 
     #[test]
     fn test_verify_jwt_rejects_an_expired_jwt() {
-        let exp = chrono::Utc::now().timestamp() - 120;
+        let exp = time::OffsetDateTime::now_utc().unix_timestamp() - 120;
 
         assert_eq!(
             time_error(verify_entity_statement(serde_json::json!({ "exp": exp }))),
@@ -750,7 +750,7 @@ mod tests {
 
     #[test]
     fn test_verify_jwt_rejects_a_jwt_that_is_not_yet_valid() {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
         assert_eq!(
             time_error(verify_entity_statement(
@@ -845,7 +845,7 @@ mod tests {
             .expect("Should sign JWT");
 
         // Try to verify as Trust Mark (wrong type)
-        let decoding_key = DecodingKey::from_secret(secret.as_bytes());
+        let decoding_key = DecodingKey::from_secret(secret.as_bytes()).unwrap();
         let result: Result<TestClaims, _> = processor.verify_jwt(
             &token,
             &decoding_key,
@@ -870,7 +870,7 @@ mod tests {
             .expect("Should sign JWT");
 
         // Verify as Entity Statement (correct type)
-        let decoding_key = DecodingKey::from_secret(secret.as_bytes());
+        let decoding_key = DecodingKey::from_secret(secret.as_bytes()).unwrap();
         let result: Result<TestClaims, _> = processor.verify_jwt(
             &token,
             &decoding_key,
@@ -888,7 +888,7 @@ mod tests {
         let processor = JwtProcessor::new();
         let claims = create_test_claims();
         let (key, secret) = create_test_key();
-        let decoding_key = DecodingKey::from_secret(secret.as_bytes());
+        let decoding_key = DecodingKey::from_secret(secret.as_bytes()).unwrap();
 
         let artifact_types = vec![
             JwtArtifactType::EntityStatement,
@@ -926,7 +926,7 @@ mod tests {
             .sign_jwt(&claims, &key, Algorithm::HS256, JwtArtifactType::EntityStatement, None)
             .expect("Should sign JWT");
 
-        let decoding_key = DecodingKey::from_secret(secret.as_bytes());
+        let decoding_key = DecodingKey::from_secret(secret.as_bytes()).unwrap();
 
         // Attempt 1: Verify as correct type (should succeed)
         let result1: Result<TestClaims, _> = processor.verify_jwt(

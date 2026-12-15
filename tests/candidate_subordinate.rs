@@ -25,7 +25,7 @@ const ED25519_DER: &[u8] = include_bytes!("data/signer/ed25519.pkcs8.der");
 const ED25519_JWK: &str = include_str!("data/signer/ed25519.public.jwk.json");
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn entity(id: &str) -> EntityId {

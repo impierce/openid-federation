@@ -302,7 +302,7 @@ async fn signed_metadata_keeps_unknown_parameters_and_issuer_spelling() {
     key.kid = Some("op-key".to_string());
     let mut jwks = JwkSet::new();
     jwks.add_key(key);
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let op = EntityId::parse("https://op.umu.se").unwrap();
 
     let metadata: EntityMetadata = serde_json::from_value(json!({ "openid_provider": figure_69() })).unwrap();
