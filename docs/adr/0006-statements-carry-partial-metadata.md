@@ -22,10 +22,12 @@ could combine the parts. Only the Resolved Metadata of a Trust Chain must be com
 
 ## Decision
 
-1. Statements hold their `metadata` claim as `StatementMetadata`: `federation_entity` as
-   `FederationEntityMetadata`, whose parameters are all optional and whose endpoints discovery
-   reads, and every other member as the JSON object it is. Each member must be a JSON object.
-2. `TrustChain::try_new` resolves the subject's metadata on that JSON and reads the result as
+1. Statements hold their `metadata` claim as `StatementMetadata`: every member as the JSON object
+   it is, with its values as signed, and `federation_entity` also as `FederationEntityMetadata`,
+   whose parameters are all optional and whose endpoints discovery reads. Each member must be a
+   JSON object, and no parameter may be `null` (Section 5).
+2. `TrustChain::try_new` resolves the subject's metadata on that JSON, so a policy compares values
+   as signed, and reads the result as
    `EntityMetadata`. Resolved Metadata that does not fit its Entity Types makes the chain invalid.
    `TrustChain::metadata` is that result, and a `TrustChain` comes only from `try_new`.
 3. Code that builds a statement from typed metadata converts it with
