@@ -6,9 +6,9 @@ use super::{
     TRUST_MARK_CONTENT_TYPE,
 };
 use crate::{FederationResult, TrustMarkStatus, TrustMarkStore};
-use chrono::Utc;
 use std::fmt;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 /// Serves the Trust Marks in a [`TrustMarkStore`] to their subjects.
 ///
@@ -84,7 +84,7 @@ impl TrustMarkEndpoint {
             (Err(error), _) | (_, Err(error)) => return Ok(error.to_endpoint_response()),
         };
 
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let issued = self.trust_marks.trust_marks(Some(trust_mark_type), Some(&sub)).await?;
         let latest = issued
             .iter()

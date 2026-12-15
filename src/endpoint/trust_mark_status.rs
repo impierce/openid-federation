@@ -8,9 +8,9 @@ use crate::store::trust_mark_claims;
 use crate::{
     EntityId, FederationError, FederationResult, Signer, TrustMarkStatus, TrustMarkStatusResponse, TrustMarkStore,
 };
-use chrono::Utc;
 use std::fmt;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 /// Reports the status of the Trust Marks in a [`TrustMarkStore`], as a
 /// `trust-mark-status-response+jwt` signed with a key of the Trust Mark Issuer.
@@ -96,7 +96,7 @@ impl TrustMarkStatusEndpoint {
             return Ok(invalid_request("the trust_mark parameter is not a Trust Mark JWT"));
         };
 
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let status = match self.trust_marks.trust_mark(jwt).await? {
             Some(issued) if issued.jwt != jwt => {
                 return Err(FederationError::Configuration(

@@ -35,7 +35,7 @@ const SIRTFI: &str = "https://refeds.org/sirtfi";
 const ANCHOR: &str = "https://ta.example.org";
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn entity(id: &str) -> EntityId {

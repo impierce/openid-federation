@@ -3,10 +3,10 @@
 
 use super::{EndpointRequest, EndpointResponse, ErrorCode, ErrorResponse, JSON_CONTENT_TYPE};
 use crate::{EntityId, EntityType, FederationResult, Subordinate, SubordinateStore, TrustMarkStatus, TrustMarkStore};
-use chrono::Utc;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 /// Lists the Immediate Subordinates in a [`SubordinateStore`], filtered by the request, and by the
 /// Trust Marks in a [`TrustMarkStore`] when it has one, see
@@ -183,7 +183,7 @@ async fn trust_marked(
     store: &dyn TrustMarkStore,
     trust_mark_type: Option<&str>,
 ) -> FederationResult<HashSet<EntityId>> {
-    let now = Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     Ok(store
         .trust_marks(trust_mark_type, None)
         .await?

@@ -134,7 +134,7 @@ const OTHER: &str = "https://refeds.org/other";
 
 /// A Trust Mark of `trust_mark_type` for `subject`, valid until `exp`, recorded in `store`.
 async fn issue(store: &InMemoryTrustMarkStore, subject: &str, trust_mark_type: &str, exp: Option<i64>) -> String {
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let trust_mark = TrustMark {
         exp: exp.map(|exp| now + exp),
         ..TrustMark::new(

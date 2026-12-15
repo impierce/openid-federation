@@ -24,7 +24,7 @@ fn jwks(jwk: &str, kid: &str) -> JwkSet {
 }
 
 fn claims() -> Value {
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     json!({
         "iss": "https://ta.example.org",
         "sub": "https://ta.example.org",
@@ -115,7 +115,7 @@ async fn specification_typ_is_refused() {
 /// non-integer NumericDate is read as `verify_jwt` reads it.
 #[tokio::test]
 async fn application_artifact_checks_time_claims() {
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
     let mut expired = claims();
     expired["exp"] = json!(now - 3600);
@@ -187,7 +187,7 @@ fn symmetric_key_in_jwks_is_refused() {
     let jwt = JwtProcessor::new()
         .sign_jwt_with_typ(
             &claims(),
-            &EncodingKey::from_secret(secret),
+            &EncodingKey::from_secret(secret).unwrap(),
             Algorithm::HS256,
             LIST_TYP,
             Some("hmac".to_string()),

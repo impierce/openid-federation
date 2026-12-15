@@ -49,9 +49,9 @@ pub use utils::*;
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use chrono::Duration;
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use std::collections::HashSet;
+    use time::Duration;
     use url::Url;
 
     #[test]
@@ -59,8 +59,8 @@ mod tests {
         let entity_id = EntityId::parse("https://example.com").unwrap();
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
-        let exp = (chrono::Utc::now() + Duration::hours(24)).timestamp();
-        let iat = chrono::Utc::now().timestamp();
+        let exp = (time::OffsetDateTime::now_utc() + Duration::hours(24)).unix_timestamp();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let config = EntityConfiguration::new(entity_id.clone(), jwks, exp, iat);
 
@@ -76,7 +76,7 @@ mod tests {
         let entity_id = EntityId::parse("https://issuer.example.com").unwrap();
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
-        let iat = chrono::Utc::now().timestamp();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
         let configuration = serde_json::json!({
             "iss": entity_id,
             "sub": entity_id,
@@ -106,7 +106,7 @@ mod tests {
 
     /// A Trust Mark JWT of `trust_mark_type`, signed with the test key.
     fn encode_trust_mark(trust_mark_type: &str) -> String {
-        let iat = chrono::Utc::now().timestamp();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
         let claims = serde_json::json!({
             "iss": "https://accreditation.example",
             "sub": "https://entity.example",
@@ -115,14 +115,14 @@ mod tests {
         });
         let mut header = Header::new(Algorithm::HS256);
         header.typ = Some("trust-mark+jwt".to_string());
-        encode(&header, &claims, &EncodingKey::from_secret(b"test_secret_key")).unwrap()
+        encode(&header, &claims, &EncodingKey::from_secret(b"test_secret_key").unwrap()).unwrap()
     }
 
     /// An Entity Configuration of `entity_id` holding one Trust Mark entry.
     fn entity_configuration_with_trust_mark(entity_id: &EntityId, entry: TrustMarkEntry) -> EntityConfiguration {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
-        let iat = chrono::Utc::now().timestamp();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
         EntityConfiguration::new(entity_id.clone(), jwks, iat + 3600, iat).with_trust_marks(vec![entry])
     }
 
@@ -140,7 +140,7 @@ mod tests {
         );
 
         config.validate().unwrap();
-        let jwt = encode_entity_configuration(&config, &EncodingKey::from_secret(b"test_secret_key"));
+        let jwt = encode_entity_configuration(&config, &EncodingKey::from_secret(b"test_secret_key").unwrap());
         assert_eq!(
             EntityConfiguration::from_verified_jwt(&jwt, &entity_id, &[]).unwrap(),
             config
@@ -161,7 +161,7 @@ mod tests {
         let error = config.validate().unwrap_err().to_string();
         assert!(error.contains("trust-marks/member"), "{error}");
         assert!(error.contains("trust-marks/auditor"), "{error}");
-        let jwt = encode_entity_configuration(&config, &EncodingKey::from_secret(b"test_secret_key"));
+        let jwt = encode_entity_configuration(&config, &EncodingKey::from_secret(b"test_secret_key").unwrap());
         assert!(EntityConfiguration::from_verified_jwt(&jwt, &entity_id, &[]).is_err());
     }
 
@@ -241,7 +241,7 @@ mod tests {
         let entity_id = EntityId::parse("https://entity.example/federation").unwrap();
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
-        let iat = chrono::Utc::now().timestamp() as f64;
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp() as f64;
         let claims = serde_json::json!({
             "iss": entity_id,
             "sub": entity_id,
@@ -252,7 +252,7 @@ mod tests {
         let mut header = Header::new(Algorithm::HS256);
         header.typ = Some("entity-statement+jwt".to_string());
         header.kid = Some("test-key-1".to_string());
-        let jwt = encode(&header, &claims, &EncodingKey::from_secret(b"test_secret_key")).unwrap();
+        let jwt = encode(&header, &claims, &EncodingKey::from_secret(b"test_secret_key").unwrap()).unwrap();
 
         let config = EntityConfiguration::from_verified_jwt(&jwt, &entity_id, &[]).unwrap();
 
@@ -278,8 +278,8 @@ mod tests {
     fn test_subordinate_statement_creation() {
         let issuer = EntityId::parse("https://issuer.example.com").unwrap();
         let subject = EntityId::parse("https://subject.example.com").unwrap();
-        let exp = (chrono::Utc::now() + Duration::hours(1)).timestamp();
-        let iat = chrono::Utc::now().timestamp();
+        let exp = (time::OffsetDateTime::now_utc() + Duration::hours(1)).unix_timestamp();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
@@ -419,11 +419,11 @@ mod tests {
 
     #[test]
     fn test_time_utilities() {
-        let now = chrono::Utc::now().timestamp();
-        let future = expires_in(Duration::hours(1));
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let future = expires_in(Duration::hours(1)).unwrap();
 
         assert!(future > now);
-        assert!(future > chrono::Utc::now().timestamp());
+        assert!(future > time::OffsetDateTime::now_utc().unix_timestamp());
     }
 
     /// Integration test based on OpenID Federation 1.0 Appendix A.2: The LIGO Wiki Discovers leaf entity metadata
@@ -448,7 +448,7 @@ mod tests {
         let federation_url = EntityId::parse(&format!("http://{}", federation_server.address())).unwrap();
 
         // Create test key for signing JWTs
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Step 1: Mock the leaf Entity Configuration
         let op_entity_config = create_op_entity_configuration(&op_url, &university_url);
@@ -565,7 +565,7 @@ mod tests {
         let client_url = EntityId::parse(&format!("http://{}", client_server.address())).unwrap();
         let federation_url = EntityId::parse(&format!("http://{}", federation_server.address())).unwrap();
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // === PART 1: Test Explicit Client Registration ===
 
@@ -744,8 +744,8 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(24)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
         metadata.openid_provider = Some(OpenIdConnectProviderMetadata {
@@ -823,8 +823,8 @@ mod tests {
     ) -> SubordinateStatement {
         let issuer = university_url.clone();
         let subject = op_url.clone();
-        let exp = expires_in(Duration::hours(1));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(1)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
@@ -840,8 +840,8 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(24)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
         metadata.federation_entity = Some(FederationEntityMetadata {
@@ -873,8 +873,8 @@ mod tests {
     ) -> SubordinateStatement {
         let issuer = federation_url.clone();
         let subject = university_url.clone();
-        let exp = expires_in(Duration::hours(1));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(1)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
@@ -887,8 +887,8 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(24)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
         metadata.federation_entity = Some(FederationEntityMetadata {
@@ -940,8 +940,8 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(24)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
         metadata.openid_provider = Some(OpenIdConnectProviderMetadata {
@@ -1000,8 +1000,8 @@ mod tests {
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
 
-        let exp = expires_in(Duration::hours(24));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(24)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut metadata = EntityMetadata::new();
         metadata.openid_relying_party = Some(OpenIdConnectRelyingPartyMetadata {
@@ -1049,8 +1049,8 @@ mod tests {
     ) -> SubordinateStatement {
         let issuer = federation_url.clone();
         let subject = client_url.clone();
-        let exp = expires_in(Duration::hours(1));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(1)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
@@ -1061,8 +1061,8 @@ mod tests {
     fn create_federation_statement_about_op(federation_url: &EntityId, op_url: &EntityId) -> SubordinateStatement {
         let issuer = federation_url.clone();
         let subject = op_url.clone();
-        let exp = expires_in(Duration::hours(1));
-        let iat = chrono::Utc::now().timestamp();
+        let exp = expires_in(Duration::hours(1)).unwrap();
+        let iat = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut jwks = JwkSet::new();
         jwks.add_key(create_test_symmetric_key());
@@ -1090,7 +1090,7 @@ mod tests {
         let intermediate_url = EntityId::parse(&format!("http://{}", intermediate_server.address())).unwrap();
         let anchor_url = EntityId::parse(&format!("http://{}", anchor_server.address())).unwrap(); // Ensure anchor URL is a valid URL string
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Create and mock the leaf entity configuration (with intermediate as authority hint)
         let leaf_config = EntityConfiguration::new(
@@ -1100,8 +1100,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![intermediate_url.clone()]);
 
@@ -1144,8 +1144,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata(intermediate_metadata)
         .with_authority_hints(vec![anchor_url.clone()]);
@@ -1169,8 +1169,8 @@ mod tests {
         let subordinate_stmt = SubordinateStatement::new(
             intermediate_url.clone(),
             leaf_url.clone(),
-            expires_in(Duration::hours(1)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(1)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
             intermediate_signing_jwks,
         );
 
@@ -1209,8 +1209,8 @@ mod tests {
         let anchor_subordinate_stmt = SubordinateStatement::new(
             anchor_url.clone(),
             intermediate_url.clone(),
-            expires_in(Duration::hours(1)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(1)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
             anchor_signing_jwks,
         );
 
@@ -1253,12 +1253,12 @@ mod tests {
             let statement = SubordinateStatement::new(
                 issuer.clone(),
                 subject.clone(),
-                expires_in(Duration::hours(1)),
-                chrono::Utc::now().timestamp(),
+                expires_in(Duration::hours(1)).unwrap(),
+                time::OffsetDateTime::now_utc().unix_timestamp(),
                 jwks,
             );
 
-            let jwt = encode_subordinate_statement(&statement, &EncodingKey::from_secret(b"test_secret_key"));
+            let jwt = encode_subordinate_statement(&statement, &EncodingKey::from_secret(b"test_secret_key").unwrap());
 
             Mock::given(method("GET"))
                 .and(path("/federation_fetch_endpoint"))
@@ -1286,7 +1286,7 @@ mod tests {
         let trust_anchor_one_url = EntityId::parse(&format!("http://{}", trust_anchor_one_server.address())).unwrap();
         let trust_anchor_two_url = EntityId::parse(&format!("http://{}", trust_anchor_two_server.address())).unwrap();
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         let leaf_config = EntityConfiguration::new(
             leaf_url.clone(),
@@ -1295,8 +1295,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![intermediate_one_url.clone(), intermediate_two_url.clone()]);
 
@@ -1317,8 +1317,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata({
             let mut metadata = EntityMetadata::new();
@@ -1362,8 +1362,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata({
             let mut metadata = EntityMetadata::new();
@@ -1407,8 +1407,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata({
             let mut metadata = EntityMetadata::new();
@@ -1451,8 +1451,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata({
             let mut metadata = EntityMetadata::new();
@@ -1548,7 +1548,7 @@ mod tests {
         let intermediate_url = EntityId::parse(&format!("http://{}", intermediate_server.address())).unwrap();
         let anchor_url = EntityId::parse("http://untrusted.anchor.local").unwrap(); // Not a real server
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Mock leaf with intermediate as authority hint
         let leaf_config = EntityConfiguration::new(
@@ -1558,8 +1558,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![intermediate_url.clone()]);
 
@@ -1583,8 +1583,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![anchor_url.clone()]);
 
@@ -1631,7 +1631,7 @@ mod tests {
         let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
         let intermediate_url = EntityId::parse(&format!("http://{}", intermediate_server.address())).unwrap();
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Mock leaf with intermediate as authority hint
         let leaf_config = EntityConfiguration::new(
@@ -1641,8 +1641,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![intermediate_url.clone()]);
 
@@ -1666,8 +1666,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_authority_hints(vec![EntityId::parse("http://anchor.local").unwrap()]);
         // Note: no metadata with federation_fetch_endpoint
@@ -1712,7 +1712,7 @@ mod tests {
         let entity_a_url = EntityId::parse(&format!("http://{}", entity_a_server.address())).unwrap();
         let entity_b_url = EntityId::parse(&format!("http://{}", entity_b_server.address())).unwrap();
 
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         let mut entity_a_metadata = EntityMetadata::new();
         entity_a_metadata.federation_entity = Some(FederationEntityMetadata {
@@ -1779,8 +1779,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata(entity_a_metadata)
         .with_authority_hints(vec![entity_b_url.clone()]);
@@ -1824,8 +1824,8 @@ mod tests {
                 jwks.add_key(create_test_symmetric_key());
                 jwks
             },
-            expires_in(Duration::hours(24)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(24)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         )
         .with_metadata(entity_b_metadata)
         .with_authority_hints(vec![entity_a_url.clone()]);
@@ -1848,8 +1848,8 @@ mod tests {
         let statement_b_about_a = SubordinateStatement::new(
             entity_b_url.clone(),
             entity_a_url.clone(),
-            expires_in(Duration::hours(1)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(1)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
             entity_b_signing_jwks,
         );
         let b_about_a_jwt = encode(&federation_header(), &statement_b_about_a, &encoding_key).unwrap();
@@ -1871,8 +1871,8 @@ mod tests {
         let statement_a_about_b = SubordinateStatement::new(
             entity_a_url.clone(),
             entity_b_url.clone(),
-            expires_in(Duration::hours(1)),
-            chrono::Utc::now().timestamp(),
+            expires_in(Duration::hours(1)).unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
             entity_a_signing_jwks,
         );
         let statement_a_about_b_jwt = encode(&federation_header(), &statement_a_about_b, &encoding_key).unwrap();
@@ -1908,13 +1908,13 @@ mod tests {
     #[test]
     fn test_trust_chain_expiration_calculation() {
         use crate::TrustChain;
-        use chrono::Utc;
+        use time::OffsetDateTime;
 
         // Create a trust chain with multiple JWTs having different expiration times
-        let encoding_key = EncodingKey::from_secret(b"test_secret_key");
+        let encoding_key = EncodingKey::from_secret(b"test_secret_key").unwrap();
 
         // Create three statements with different expiration times
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let short_exp = now + 3600; // 1 hour (minimum)
         let medium_exp = now + 7200; // 2 hours
         let long_exp = now + 86400; // 24 hours
@@ -1959,7 +1959,7 @@ mod tests {
         assert_eq!(exp_timestamp, short_exp, "Expiration should be the minimum (short_exp)");
 
         // Verify is_expired_at works correctly
-        let before_expiry = Utc::now();
+        let before_expiry = OffsetDateTime::now_utc();
         assert!(
             !trust_chain.is_expired_at(before_expiry).unwrap(),
             "Chain should not be expired at current time"
@@ -1967,7 +1967,7 @@ mod tests {
 
         // Create a timestamp far in the future (year 2100) for expiration check
         let far_future_timestamp = 4102444800i64; // Jan 1, 2100
-        let after_expiry = chrono::DateTime::<Utc>::from_timestamp(far_future_timestamp, 0).unwrap();
+        let after_expiry = OffsetDateTime::from_unix_timestamp(far_future_timestamp).unwrap();
         assert!(
             trust_chain.is_expired_at(after_expiry).unwrap(),
             "Chain should be expired in the future"

@@ -21,7 +21,7 @@ fn entity(id: &str) -> EntityId {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn signer(kid: &str) -> InMemorySigner {

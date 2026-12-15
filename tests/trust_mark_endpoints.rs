@@ -20,7 +20,7 @@ const SIRTFI: &str = "https://refeds.org/sirtfi";
 const OTHER: &str = "https://refeds.org/other";
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 fn entity(id: &str) -> EntityId {
