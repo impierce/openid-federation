@@ -81,10 +81,14 @@ impl JwtArtifactType {
 }
 
 /// A `typ` an application defines for its own federation artifacts, such as a signed list it
-/// serves at an endpoint its `federation_entity` metadata advertises. It must not be the `typ` of
-/// one of the specification's artifacts, written with or without the `application/` prefix and
-/// in any case (RFC 7515 Section 4.1.9), so it cannot produce or accept one of them without the
-/// checks [`JwtArtifactType`] brings.
+/// serves at an endpoint its `federation_entity` metadata advertises.
+///
+/// It must be a media type subtype with the `+jwt` structured syntax suffix (RFC 8725 Section
+/// 3.11), written without the `application/` prefix (RFC 7515 Section 4.1.9) and without
+/// parameters: `[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*` (RFC 6838 Section 4.2), at most 127 characters,
+/// ending in `+jwt` in any case. So `JWT`, `application/jwt`, a value with parameters or spaces,
+/// and any spelling of one of the specification's artifacts are refused: an application artifact
+/// cannot be produced or accepted as one of them without the checks [`JwtArtifactType`] brings.
 fn application_typ(typ: &str) -> FederationResult<&str> {
     const ARTIFACTS: [JwtArtifactType; 7] = [
         JwtArtifactType::EntityStatement,
@@ -95,14 +99,38 @@ fn application_typ(typ: &str) -> FederationResult<&str> {
         JwtArtifactType::TrustMarkDelegation,
         JwtArtifactType::TrustMarkStatusResponse,
     ];
-    if typ.is_empty() {
-        return Err(FederationError::Configuration(
-            "an application typ must not be empty".to_string(),
-        ));
+    // Every variant must be in ARTIFACTS: a new one breaks this match until it is added there.
+    const _: fn(JwtArtifactType) = |artifact| match artifact {
+        JwtArtifactType::EntityStatement
+        | JwtArtifactType::TrustMark
+        | JwtArtifactType::ResolveResponse
+        | JwtArtifactType::ExplicitRegistrationResponse
+        | JwtArtifactType::SignedJwkSet
+        | JwtArtifactType::TrustMarkDelegation
+        | JwtArtifactType::TrustMarkStatusResponse => {}
+    };
+
+    let refuse = |reason: &str| {
+        Err(FederationError::Configuration(format!(
+            "application typ {typ:?} {reason}"
+        )))
+    };
+    let restricted_name = typ.len() <= 127
+        && typ.bytes().next().is_some_and(|first| first.is_ascii_alphanumeric())
+        && typ
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte));
+    if !restricted_name {
+        return refuse(
+            "is not a media type subtype: 1 to 127 of A-Z a-z 0-9 ! # $ & ^ _ . + -, starting with a letter or digit, \
+             with no application/ prefix and no parameters",
+        );
     }
     let lowercase = typ.to_ascii_lowercase();
-    let media_type = lowercase.strip_prefix("application/").unwrap_or(&lowercase);
-    if let Some(artifact) = ARTIFACTS.iter().find(|artifact| artifact.header_value() == media_type) {
+    if !lowercase.ends_with("+jwt") || lowercase == "+jwt" {
+        return refuse("does not end in +jwt after a name of its own");
+    }
+    if let Some(artifact) = ARTIFACTS.iter().find(|artifact| artifact.header_value() == lowercase) {
         return Err(FederationError::Configuration(format!(
             "typ {typ:?} is the typ of the specification's {artifact:?} artifact; use JwtArtifactType::{artifact:?}"
         )));
@@ -362,8 +390,8 @@ impl JwtProcessor {
     ///
     /// # Errors
     ///
-    /// [`FederationError::Configuration`] when `typ` is empty or is the `typ` of one of the
-    /// specification's artifacts, for which [`sign_jwt`](Self::sign_jwt) and its
+    /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
+    /// `+jwt` media type subtype, or the `typ` of one of the specification's artifacts, for which [`sign_jwt`](Self::sign_jwt) and its
     /// [`JwtArtifactType`] apply; and the errors of [`sign_jwt`](Self::sign_jwt).
     ///
     /// Reference: OpenID Federation 1.0 - Section 3.1.1
@@ -436,9 +464,13 @@ impl JwtProcessor {
     ///
     /// # Errors
     ///
-    /// [`FederationError::Configuration`] when `typ` is empty or is the `typ` of one of the
-    /// specification's artifacts, and the errors of [`verify_jwt`](Self::verify_jwt), among them
+    /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
+    /// `+jwt` media type subtype, or the `typ` of one of the specification's artifacts, and the errors of [`verify_jwt`](Self::verify_jwt), among them
     /// [`FederationError::InvalidJwtHeaderTyp`] when the header's `typ` is not exactly `typ`.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 3.1.1
+    /// (<https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>) and RFC 8725
+    /// Section 3.11 (<https://www.rfc-editor.org/rfc/rfc8725#section-3.11>)
     pub fn verify_jwt_with_typ<T: for<'de> Deserialize<'de>>(
         &self,
         token: &str,
@@ -522,10 +554,15 @@ impl JwtProcessor {
     ///
     /// # Errors
     ///
-    /// [`FederationError::Configuration`] when `typ` is empty or is the `typ` of one of the
-    /// specification's artifacts, [`FederationError::InvalidSubordinateStatement`] when the key
+    /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
+    /// `+jwt` media type subtype, or the `typ` of one of the specification's artifacts, [`FederationError::InvalidSubordinateStatement`] when the key
     /// the `kid` names is a symmetric (`oct`) key, and the errors of
-    /// [`verify_jwt_with_jwks`](Self::verify_jwt_with_jwks).
+    /// [`verify_jwt_with_jwks`](Self::verify_jwt_with_jwks). The key errors share the variant of
+    /// the specification's statements, though the JWT is the application's.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 3.1.1
+    /// (<https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>) and RFC 8725
+    /// Section 3.11 (<https://www.rfc-editor.org/rfc/rfc8725#section-3.11>)
     pub fn verify_jwt_with_jwks_typ<T: for<'de> Deserialize<'de>>(
         &self,
         token: &str,
@@ -717,8 +754,8 @@ pub async fn sign_federation_jwt<T: Serialize + ?Sized>(
 ///
 /// # Errors
 ///
-/// [`FederationError::Configuration`] when `typ` is empty or is the `typ` of one of the
-/// specification's artifacts, for which [`sign_federation_jwt`] and its [`JwtArtifactType`]
+/// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a `+jwt`
+/// media type subtype, or the `typ` of one of the specification's artifacts, for which [`sign_federation_jwt`] and its [`JwtArtifactType`]
 /// apply; and the errors of [`sign_federation_jwt`].
 ///
 /// Reference: OpenID Federation 1.0 - Section 3.1.1

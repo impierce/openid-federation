@@ -93,9 +93,14 @@ async fn specification_typ_is_refused() {
     let key = EncodingKey::from_ed_der(ED25519_DER);
     for typ in [
         "entity-statement+jwt",
+        "trust-mark+jwt",
+        "resolve-response+jwt",
+        "explicit-registration-response+jwt",
+        "jwk-set+jwt",
+        "trust-mark-delegation+jwt",
+        "trust-mark-status-response+jwt",
         "application/entity-statement+jwt",
         "Trust-Mark+JWT",
-        "jwk-set+jwt",
         "",
     ] {
         let error = sign_federation_jwt_with_typ(&claims(), typ, &signer).await.unwrap_err();
@@ -108,6 +113,44 @@ async fn specification_typ_is_refused() {
             .verify_jwt_with_jwks_typ::<Value>(&jwt, &jwks(EC_P256_JWK, "key"), typ)
             .unwrap_err();
         assert!(matches!(error, FederationError::Configuration(_)), "{typ:?}: {error:?}");
+    }
+}
+
+/// An application `typ` is a `+jwt` media type subtype without prefix or parameters (RFC 8725
+/// Section 3.11, RFC 7515 Section 4.1.9, RFC 6838 Section 4.2), so no spelling can pass for one
+/// of the specification's artifacts or for a generic JWT.
+#[test]
+fn application_typ_is_a_jwt_media_type_subtype() {
+    let key = EncodingKey::from_ed_der(ED25519_DER);
+    let sign = |typ: &str| {
+        JwtProcessor::new().sign_jwt_with_typ(&claims(), &key, Algorithm::EdDSA, typ, Some("key".to_string()))
+    };
+    let too_long = format!("{}+jwt", "a".repeat(124));
+    for typ in [
+        "JWT",
+        "jwt",
+        "application/jwt",
+        "+jwt",
+        "example-list",
+        "example-list+json",
+        "application/example-list+jwt",
+        "application/application/entity-statement+jwt",
+        "entity-statement+jwt; charset=utf-8",
+        "entity-statement+jwt;",
+        " entity-statement+jwt",
+        "entity-statement+jwt ",
+        "entity-statement+jwt\0",
+        "-example-list+jwt",
+        "   ",
+        too_long.as_str(),
+    ] {
+        let error = sign(typ).unwrap_err();
+        assert!(matches!(error, FederationError::Configuration(_)), "{typ:?}: {error:?}");
+    }
+
+    let longest = format!("{}+jwt", "a".repeat(123));
+    for typ in ["example-list+jwt", "Example.List_2+JWT", "x+jwt", longest.as_str()] {
+        sign(typ).unwrap_or_else(|error| panic!("{typ:?}: {error}"));
     }
 }
 
