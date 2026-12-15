@@ -531,14 +531,6 @@ impl FederationClient {
                     entity_id
                 )));
             }
-            // Paths that meet again at a Superior each continue above it, so their number may grow
-            // with every Superior that several paths share. The budget bounds the work.
-            if search.visits_left == 0 {
-                return Err(FederationError::EntityResolution(format!(
-                    "Trust chain discovery stopped after visiting {MAX_DISCOVERY_VISITS} entities"
-                )));
-            }
-            search.visits_left -= 1;
             search.visited.insert(entity_id.clone());
             let entry_len = search.chain.len();
 
@@ -591,6 +583,17 @@ impl FederationClient {
 
         let mut failures: Vec<String> = Vec::new();
         for superior_id in authority_hints.iter() {
+            // Paths that meet again at a Superior each continue above it, so their number may grow
+            // with every Superior that several paths share, and an entity may list any number of
+            // hints. Every try is charged before its fetches, and once the budget is spent no
+            // sibling is tried either.
+            if search.tries_left == 0 {
+                return Err(FederationError::EntityResolution(format!(
+                    "Trust chain discovery stopped after trying {MAX_SUPERIOR_TRIES} superiors"
+                )));
+            }
+            search.tries_left -= 1;
+
             let (_, superior_config) = match self.cached_entity_configuration(superior_id, search).await {
                 Ok(resolved) => resolved,
                 Err(err) => {
@@ -915,9 +918,10 @@ pub(crate) fn require_https(url: &Url, allow_insecure_http: bool) -> FederationR
     }
 }
 
-/// The most entities one anchored discovery visits, counting an entity once on every path that
-/// reaches it.
-const MAX_DISCOVERY_VISITS: usize = 256;
+/// The most Superiors one anchored discovery tries, counting a Superior once on every path that
+/// tries it. A try fetches at most a configuration and a subordinate statement, so this bounds the
+/// requests of one discovery.
+const MAX_SUPERIOR_TRIES: usize = 256;
 
 /// The state of one anchored discovery: the path being tried, and what was fetched, so that paths
 /// that meet again at a Superior fetch and verify nothing twice.
@@ -927,7 +931,7 @@ struct AnchoredSearch<'a> {
     chain: Vec<String>,
     configurations: HashMap<EntityId, Result<(String, EntityConfiguration), String>>,
     statements: HashMap<(EntityId, EntityId), Result<String, String>>,
-    visits_left: usize,
+    tries_left: usize,
 }
 
 impl<'a> AnchoredSearch<'a> {
@@ -938,7 +942,7 @@ impl<'a> AnchoredSearch<'a> {
             chain: Vec::new(),
             configurations: HashMap::new(),
             statements: HashMap::new(),
-            visits_left: MAX_DISCOVERY_VISITS,
+            tries_left: MAX_SUPERIOR_TRIES,
         }
     }
 }

@@ -875,6 +875,9 @@ pub struct StatementMetadata {
 
 impl StatementMetadata {
     /// Metadata without any Entity Type.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 3.1.1
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>
     pub fn new() -> Self {
         Self::default()
     }
@@ -886,6 +889,9 @@ impl StatementMetadata {
     ///
     /// [`FederationError::InvalidMetadata`] naming the member that is not a JSON object or the
     /// `federation_entity` parameter that does not fit its type.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 5 Metadata
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-5>
     pub fn from_json(members: serde_json::Map<String, serde_json::Value>) -> FederationResult<Self> {
         let mut metadata = Self::new();
         for (entity_type, parameters) in members {
@@ -905,6 +911,9 @@ impl StatementMetadata {
     ///
     /// [`FederationError::InvalidMetadata`] when `entity_type` is `federation_entity` and
     /// `parameters` do not read as [`FederationEntityMetadata`].
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 5 Metadata
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-5>
     pub fn with_entity_type(
         mut self,
         entity_type: &str,
@@ -927,6 +936,9 @@ impl StatementMetadata {
     /// [`FederationError::InvalidMetadata`] when its `additional` repeats a typed parameter,
     /// which would otherwise replace the typed value. Rules on values, such as `https`
     /// federation endpoints, are checked when the statement is signed.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 5.1.1 Federation Entity
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-5.1.1>
     pub fn with_federation_entity(mut self, federation_entity: FederationEntityMetadata) -> FederationResult<Self> {
         reject_typed_parameters_in_additional(
             "federation_entity",
@@ -941,22 +953,34 @@ impl StatementMetadata {
     }
 
     /// The `federation_entity` metadata, if the statement has it.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 5.1.1 Federation Entity
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-5.1.1>
     pub fn federation_entity(&self) -> Option<&FederationEntityMetadata> {
         self.federation_entity.as_ref()
     }
 
     /// The parameters stated for `entity_type`, if any.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 3.1.1
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>
     pub fn parameters(&self, entity_type: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
         self.members.get(entity_type).cloned()
     }
 
     /// Whether the statement has a member for `entity_type`.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 5.1 Entity Type Identifiers
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-5.1>
     pub fn has_entity_type(&self, entity_type: &EntityType) -> bool {
         self.members.contains_key(&entity_type_identifier(entity_type))
     }
 
     /// The Entity Types the statement has a member for, the standard ones first, in the order of
     /// Section 5.1, then the others by name.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 5.1 Entity Type Identifiers
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-5.1>
     pub fn entity_types(&self) -> Vec<EntityType> {
         let standard = [
             EntityType::FederationEntity,
@@ -982,6 +1006,9 @@ impl StatementMetadata {
 
     /// The metadata as a JSON object, one member per Entity Type, each with the parameter values
     /// as stated.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 3.1.1
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>
     pub fn to_json(&self) -> serde_json::Map<String, serde_json::Value> {
         self.members
             .iter()
@@ -996,6 +1023,9 @@ impl StatementMetadata {
     /// [`FederationError::InvalidMetadata`] when a member does not fit its type, for example
     /// `openid_relying_party` metadata without `redirect_uris`, which a Subordinate Statement
     /// or an Entity Configuration whose Superior supplies it may well state.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 5 Metadata
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-5>
     pub fn to_entity_metadata(&self) -> FederationResult<EntityMetadata> {
         serde_json::from_value(serde_json::Value::Object(self.to_json()))
             .map_err(|error| FederationError::InvalidMetadata(format!("the metadata is not complete: {error}")))

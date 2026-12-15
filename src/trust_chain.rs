@@ -41,6 +41,9 @@ impl TrustChain {
     /// The statements as JWTs: first the subject's Entity Configuration, then the Subordinate
     /// Statements from the subject's Immediate Superior up, last the Trust Anchor's Entity
     /// Configuration.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 4 Trust Chain
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-4>
     pub fn chain(&self) -> &[String] {
         &self.chain
     }
@@ -58,6 +61,9 @@ impl TrustChain {
     /// The subject's Trust Marks that verified under the chain's Trust Anchor, filled by
     /// [`FederationClient::verify_chain_trust_marks`](crate::FederationClient::verify_chain_trust_marks).
     /// `None` until then, since discovery does not verify Trust Marks by itself.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 7 Trust Marks
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-7>
     pub fn trust_marks(&self) -> Option<&[crate::TrustMark]> {
         self.trust_marks.as_deref()
     }
@@ -1715,7 +1721,7 @@ mod tests {
     }
 
     /// Paths that meet again at shared Superiors multiply. Discovery fetches every configuration
-    /// once and stops after a fixed number of visits, here through eight levels of two
+    /// once and stops after a fixed number of tries, here through eight levels of two
     /// Superiors each, which no path leaves towards a trusted anchor.
     #[tokio::test]
     async fn anchored_discovery_bounds_converging_paths() {
@@ -1767,7 +1773,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("stopped after visiting 256 entities"),
+            error.to_string().contains("stopped after trying 256 superiors"),
             "{error}"
         );
         for (server, _) in levels.iter().flatten() {
@@ -1779,6 +1785,33 @@ mod tests {
             assert_eq!(configuration_fetches, 1, "{}", server.uri());
             assert!(requests.len() <= 3, "{}: {} requests", server.uri(), requests.len());
         }
+    }
+
+    /// An entity may list any number of authority hints. Discovery charges every Superior it tries
+    /// before fetching, also one that cannot be reached, and tries no further hint once the budget
+    /// is spent.
+    #[tokio::test]
+    async fn anchored_discovery_bounds_authority_hints() {
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let superiors_server = MockServer::start().await;
+        let hints: Vec<EntityId> = (0..300)
+            .map(|index| EntityId::parse(&format!("http://{}/s{index}", superiors_server.address())).unwrap())
+            .collect();
+        let leaf_config = build_entity_configuration(&leaf_url, Some(hints), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+
+        let anchor = EntityId::parse("https://anchor.example.test").unwrap();
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor)))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("stopped after trying 256 superiors"),
+            "{error}"
+        );
+        assert_eq!(superiors_server.received_requests().await.unwrap().len(), 256);
     }
 
     /// The client refuses to fetch an `http` URL unless told otherwise, before any request.
