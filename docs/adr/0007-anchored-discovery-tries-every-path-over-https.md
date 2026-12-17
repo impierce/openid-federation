@@ -31,7 +31,10 @@ metadata policy could replace a leaf's `http` endpoint before the Resolved Metad
    large error.
 4. `FederationClient` fetches only `https` URLs, and `ReqwestHttpClient::new` follows no redirect
    from `https` to another scheme. `TrustChain::try_new` refuses a statement whose `iss`, `sub`
-   or `federation_entity` endpoint is not `https`, before any metadata policy applies.
+   or `federation_entity` endpoint is not `https`, before any metadata policy applies. In the
+   subject's Resolved Metadata, after the policies, no location of any Entity Type may use
+   `http`: `issuer`, and parameters named `…_issuer`, `…_uri`, `…_uris` or `…_endpoint`, also in
+   nested objects such as `mtls_endpoint_aliases`.
 5. `FederationClient::allow_insecure_http` permits `http` in all of these, for tests and local
    development. `TrustChain::try_new` called directly has no such option.
 
@@ -45,5 +48,7 @@ metadata policy could replace a leaf's `http` endpoint before the Resolved Metad
   policy, since its statements differ from those of other paths. The budget bounds those
   verifications too.
 - Chains and endpoints over `http` fail by default. Tests against local mock servers opt in.
-- Other metadata URLs, such as an RP's `redirect_uris`, are not checked: the specification of
-  those Entity Types decides their schemes.
+- An RP's `redirect_uris` must not be `http`, a native client's loopback ones included
+  (RFC 8252 Section 7.3); other schemes, such as a native client's own, pass. Parameters that
+  hold identifiers, such as `default_acr_values`, are not checked, since `http` URIs are common
+  there. Locations under other names, such as `authorization_servers`, are not checked either.

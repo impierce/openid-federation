@@ -6,6 +6,7 @@ use crate::types::policy_error;
 use crate::{validate_metadata_policy, FederationError, FederationResult, MetadataPolicy, PolicyOperators};
 use crate::{EntityId, EntityMetadata, SubordinateStatement};
 use serde_json::{Map, Value};
+use url::Url;
 
 /// Resolves the metadata policy of a Trust Chain from its Subordinate Statements.
 ///
@@ -261,7 +262,10 @@ fn issued_by(issuer: &EntityId, error: FederationError) -> FederationError {
 /// - an Entity Type whose Resolved Metadata no longer fits it: a required parameter removed, a
 ///   value of the wrong type, or `federation_entity` metadata that fails
 ///   [`FederationEntityMetadata::validate`](crate::FederationEntityMetadata::validate), such as
-///   an endpoint that is not `https`. Such metadata MUST NOT be used (Section 6.1.4.2).
+///   an endpoint that is not `https`. Such metadata MUST NOT be used (Section 6.1.4.2);
+/// - a location in the Resolved Metadata that uses `http`: `issuer`, or a parameter named
+///   `…_issuer`, `…_uri`, `…_uris` or `…_endpoint`, of any Entity Type and at any depth, such as
+///   an RP's `redirect_uris`.
 ///
 /// Reference: OpenID Federation 1.0 - Section 6.1.4.2 Application
 /// <https://openid.net/specs/openid-federation-1_0.html#section-6.1.4.2>
@@ -280,7 +284,8 @@ pub fn apply_metadata_policy(metadata: &EntityMetadata, policy: &MetadataPolicy)
 /// the policy is applied, as Trust Chain resolution requires: a superior's metadata or policy
 /// may supply what the subject's Entity Configuration leaves out. The result must be complete.
 ///
-/// `allow_insecure_http` accepts `http` federation endpoints in the result as well, see
+/// No location in the result may use `http`, see [`require_https_locations`];
+/// `allow_insecure_http` accepts it, see
 /// [`FederationClient::allow_insecure_http`](crate::FederationClient::allow_insecure_http).
 pub(crate) fn apply_metadata_policy_to_json(
     mut json: Map<String, Value>,
@@ -329,7 +334,62 @@ pub(crate) fn apply_metadata_policy_to_json(
             ))
         })?;
     }
+    for (entity_type, parameters) in &json {
+        if let Value::Object(parameters) = parameters {
+            require_https_locations(entity_type, parameters, allow_insecure_http)?;
+        }
+    }
     Ok(resolved)
+}
+
+/// Whether a metadata parameter holds locations, by the naming of the OAuth and OpenID metadata
+/// registries: `issuer`, and names ending in `_issuer`, `_uri`, `_uris` or `_endpoint`.
+fn is_location_parameter(name: &str) -> bool {
+    name == "issuer"
+        || ["_issuer", "_uri", "_uris", "_endpoint"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+}
+
+/// Refuses an `http` URL as the value of a location parameter ([`is_location_parameter`]) of
+/// `parameters`, or of an object nested in them, such as `mtls_endpoint_aliases`, unless
+/// `allow_insecure_http`. Other schemes pass: a native client's `redirect_uris` may use one of
+/// its own. Values of other parameters are identifiers, such as `acr` values, which may be `http`
+/// URIs.
+///
+/// Reference: OpenID Federation 1.0 - Section 5 Metadata
+/// <https://openid.net/specs/openid-federation-1_0.html#name-metadata>
+fn require_https_locations(
+    path: &str,
+    parameters: &Map<String, Value>,
+    allow_insecure_http: bool,
+) -> FederationResult<()> {
+    if allow_insecure_http {
+        return Ok(());
+    }
+    for (name, value) in parameters {
+        let path = format!("{path}.{name}");
+        if let Value::Object(nested) = value {
+            require_https_locations(&path, nested, allow_insecure_http)?;
+            continue;
+        }
+        if !is_location_parameter(name) {
+            continue;
+        }
+        let locations: Vec<&str> = match value {
+            Value::String(location) => vec![location.as_str()],
+            Value::Array(locations) => locations.iter().filter_map(Value::as_str).collect(),
+            _ => continue,
+        };
+        for location in locations {
+            if Url::parse(location).is_ok_and(|url| url.scheme() == "http") {
+                return Err(policy_error(format!(
+                    "{path}: {location} uses http, but only https is allowed"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Applies the operators of one metadata parameter policy to the parameter `name` of
