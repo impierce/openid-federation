@@ -1052,17 +1052,29 @@ pub struct Constraints {
 
 impl Constraints {
     /// Checks the constraints a Superior may publish: the naming constraints pass
-    /// [`NamingConstraints::validate`].
+    /// [`NamingConstraints::validate`], and `allowed_entity_types` does not list
+    /// `federation_entity` (Section 6.2.3).
     ///
     /// # Errors
     ///
-    /// The errors of [`NamingConstraints::validate`].
+    /// The errors of [`NamingConstraints::validate`], and
+    /// [`FederationError::InvalidSubordinateStatement`] when `allowed_entity_types` lists
+    /// `federation_entity`.
     ///
     /// Reference: OpenID Federation 1.0 - Section 6.2 Constraints
     /// <https://openid.net/specs/openid-federation-1_0.html#chain_constraints>
     pub fn validate(&self) -> FederationResult<()> {
         if let Some(naming_constraints) = &self.naming_constraints {
             naming_constraints.validate()?;
+        }
+        if self
+            .allowed_entity_types
+            .as_ref()
+            .is_some_and(|types| types.contains(&EntityType::FederationEntity))
+        {
+            return Err(FederationError::InvalidSubordinateStatement(
+                "allowed_entity_types must not list federation_entity".to_string(),
+            ));
         }
         Ok(())
     }
@@ -1243,6 +1255,19 @@ mod tests {
                 EntityType::Other("wallet_provider".to_string())
             ])
         );
+    }
+
+    /// Section 6.2.3: `federation_entity` is always allowed, so it MUST NOT be listed.
+    #[test]
+    fn constraints_refuse_listing_federation_entity() {
+        let constraints: Constraints =
+            serde_json::from_str(r#"{"allowed_entity_types":["openid_relying_party"]}"#).unwrap();
+        constraints.validate().unwrap();
+
+        let constraints: Constraints =
+            serde_json::from_str(r#"{"allowed_entity_types":["openid_relying_party","federation_entity"]}"#).unwrap();
+        let error = constraints.validate().unwrap_err();
+        assert!(error.to_string().contains("federation_entity"), "{error}");
     }
 
     #[test]
