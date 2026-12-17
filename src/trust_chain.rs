@@ -1720,16 +1720,14 @@ mod tests {
         );
     }
 
-    /// Paths that meet again at shared Superiors multiply. Discovery fetches every configuration
-    /// once and stops after a fixed number of tries, here through eight levels of two
-    /// Superiors each, which no path leaves towards a trusted anchor.
-    #[tokio::test]
-    async fn anchored_discovery_bounds_converging_paths() {
-        const LEVELS: usize = 8;
+    /// A leaf under `levels` levels of two Superiors each, where every entity of a level lists both
+    /// entities of the next level as `authority_hints`, so paths meet again at every level. The
+    /// servers, as `(server, id)` per level, and the leaf's server and identifier.
+    async fn converging_federation(levels_count: usize) -> (MockServer, EntityId, Vec<Vec<(MockServer, EntityId)>>) {
         let leaf_server = MockServer::start().await;
         let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
         let mut levels: Vec<Vec<(MockServer, EntityId)>> = Vec::new();
-        for _ in 0..LEVELS {
+        for _ in 0..levels_count {
             let mut level = Vec::new();
             for _ in 0..2 {
                 let server = MockServer::start().await;
@@ -1765,6 +1763,30 @@ mod tests {
                 }
             }
         }
+        (leaf_server, leaf_url, levels)
+    }
+
+    /// No entity of the converging federation was asked for its configuration more than once or
+    /// got more than three requests: its configuration and a Subordinate Statement about each
+    /// subject. An entity the budget kept discovery from got none.
+    async fn assert_fetched_once(levels: &[Vec<(MockServer, EntityId)>]) {
+        for (server, _) in levels.iter().flatten() {
+            let requests = server.received_requests().await.unwrap();
+            let configuration_fetches = requests
+                .iter()
+                .filter(|request| request.url.path() == "/.well-known/openid-federation")
+                .count();
+            assert!(configuration_fetches <= 1, "{}: {configuration_fetches}", server.uri());
+            assert!(requests.len() <= 3, "{}: {} requests", server.uri(), requests.len());
+        }
+    }
+
+    /// Paths that meet again at shared Superiors multiply. Discovery fetches every configuration
+    /// once and stops after a fixed number of tries, here through eight levels of two
+    /// Superiors each, which no path leaves towards a trusted anchor.
+    #[tokio::test]
+    async fn anchored_discovery_bounds_converging_paths() {
+        let (_leaf_server, leaf_url, levels) = converging_federation(8).await;
 
         let anchor = EntityId::parse("https://anchor.example.test").unwrap();
         let error = FederationClient::new()
@@ -1776,15 +1798,32 @@ mod tests {
             error.to_string().contains("stopped after trying 256 superiors"),
             "{error}"
         );
-        for (server, _) in levels.iter().flatten() {
-            let requests = server.received_requests().await.unwrap();
-            let configuration_fetches = requests
-                .iter()
-                .filter(|request| request.url.path() == "/.well-known/openid-federation")
-                .count();
-            assert_eq!(configuration_fetches, 1, "{}", server.uri());
-            assert!(requests.len() <= 3, "{}: {} requests", server.uri(), requests.len());
-        }
+        assert_fetched_once(&levels).await;
+    }
+
+    /// All-chains discovery ends a chain at every Superior, so converging paths multiply its
+    /// chains as well as its fetches. It fetches every configuration once, stops after the same
+    /// number of tries, and returns the chains found so far with one failure for the rest. Nine
+    /// levels spend the budget deep in the first path, so that the paths still to try above it
+    /// stop as well, without a failure of their own.
+    #[tokio::test]
+    async fn all_chains_discovery_bounds_converging_paths() {
+        let (_leaf_server, leaf_url, levels) = converging_federation(9).await;
+
+        let discovery = FederationClient::new()
+            .allow_insecure_http()
+            .discover_all_trust_chains_with_failures(&leaf_url)
+            .await
+            .unwrap();
+        assert!(!discovery.chains.is_empty());
+        let budget_failures: Vec<_> = discovery
+            .failures
+            .iter()
+            .filter(|failure| failure.error.to_string().contains("stopped after trying 256 superiors"))
+            .collect();
+        assert_eq!(budget_failures.len(), 1, "{:?}", discovery.failures);
+        assert_eq!(discovery.chains.len() + discovery.failures.len() - 1, 256);
+        assert_fetched_once(&levels).await;
     }
 
     /// An entity may list any number of authority hints. Discovery charges every Superior it tries
@@ -1820,6 +1859,39 @@ mod tests {
         assert!(
             !message.contains(&format!("superior {} configuration", hints[256])),
             "{message}"
+        );
+        assert_eq!(superiors_server.received_requests().await.unwrap().len(), 256);
+    }
+
+    /// All-chains discovery charges every Superior it tries before fetching, as anchored discovery
+    /// does, records why each one failed, and tries no further hint once the budget is spent.
+    #[tokio::test]
+    async fn all_chains_discovery_bounds_authority_hints() {
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let superiors_server = MockServer::start().await;
+        let hints: Vec<EntityId> = (0..300)
+            .map(|index| EntityId::parse(&format!("http://{}/s{index}", superiors_server.address())).unwrap())
+            .collect();
+        let leaf_config = build_entity_configuration(&leaf_url, Some(hints.clone()), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+
+        let discovery = FederationClient::new()
+            .allow_insecure_http()
+            .discover_all_trust_chains_with_failures(&leaf_url)
+            .await
+            .unwrap();
+        assert!(discovery.chains.is_empty());
+        assert_eq!(discovery.failures.len(), 257, "{:?}", discovery.failures);
+        for (failure, hint) in discovery.failures.iter().zip(&hints[..256]) {
+            assert_eq!(&failure.entity_id, hint);
+        }
+        let last = discovery.failures.last().unwrap();
+        assert_eq!(last.entity_id, hints[256]);
+        assert!(
+            last.error.to_string().contains("stopped after trying 256 superiors"),
+            "{}",
+            last.error
         );
         assert_eq!(superiors_server.received_requests().await.unwrap().len(), 256);
     }
