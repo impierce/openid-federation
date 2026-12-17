@@ -116,6 +116,27 @@ async fn specification_typ_is_refused() {
     }
 }
 
+/// A Federation Entity Key SHOULD NOT be used in other protocols (Section 3.1.1), so the Request
+/// Object `typ` the specification shows (Section 12.1.1.1) is refused in any case.
+#[tokio::test]
+async fn request_object_typ_is_refused() {
+    let signer = InMemorySigner::from_der(Algorithm::ES256, "key", EC_P256_DER).unwrap();
+    let jwt = signed(&claims(), LIST_TYP).await;
+    let key = EncodingKey::from_ed_der(ED25519_DER);
+    for typ in ["oauth-authz-req+jwt", "OAuth-Authz-Req+JWT"] {
+        let error = sign_federation_jwt_with_typ(&claims(), typ, &signer).await.unwrap_err();
+        assert!(error.to_string().contains("Request Object"), "{typ:?}: {error}");
+        let error = JwtProcessor::new()
+            .sign_jwt_with_typ(&claims(), &key, Algorithm::EdDSA, typ, Some("key".to_string()))
+            .unwrap_err();
+        assert!(matches!(error, FederationError::Configuration(_)), "{typ:?}: {error:?}");
+        let error = JwtProcessor::new()
+            .verify_jwt_with_jwks_typ::<Value>(&jwt, &jwks(EC_P256_JWK, "key"), typ)
+            .unwrap_err();
+        assert!(matches!(error, FederationError::Configuration(_)), "{typ:?}: {error:?}");
+    }
+}
+
 /// An application `typ` is a `+jwt` media type subtype without prefix or parameters (RFC 8725
 /// Section 3.11, RFC 7515 Section 4.1.9, RFC 6838 Section 4.2), so no spelling can pass for one
 /// of the specification's artifacts or for a generic JWT.
@@ -203,6 +224,11 @@ fn processor_signs_and_verifies_with_keys() {
     assert_eq!(verified, claims);
     let error = processor
         .verify_jwt_with_typ::<Value>(&jwt, &key, Algorithm::EdDSA, "other-list+jwt")
+        .unwrap_err();
+    assert!(matches!(error, FederationError::InvalidJwtHeaderTyp(_)), "{error:?}");
+    // Compared exactly: the same `typ` in another case is another `typ`.
+    let error = processor
+        .verify_jwt_with_typ::<Value>(&jwt, &key, Algorithm::EdDSA, &LIST_TYP.to_ascii_uppercase())
         .unwrap_err();
     assert!(matches!(error, FederationError::InvalidJwtHeaderTyp(_)), "{error:?}");
 

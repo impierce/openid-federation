@@ -89,6 +89,9 @@ impl JwtArtifactType {
 /// ending in `+jwt` in any case. So `JWT`, `application/jwt`, a value with parameters or spaces,
 /// and any spelling of one of the specification's artifacts are refused: an application artifact
 /// cannot be produced or accepted as one of them without the checks [`JwtArtifactType`] brings.
+///
+/// [`OTHER_PROTOCOL_TYPS`] are refused too, since a Federation Entity Key SHOULD NOT be used in
+/// other protocols (Section 3.1.1).
 fn application_typ(typ: &str) -> FederationResult<&str> {
     const ARTIFACTS: [JwtArtifactType; 7] = [
         JwtArtifactType::EntityStatement,
@@ -135,8 +138,20 @@ fn application_typ(typ: &str) -> FederationResult<&str> {
             "typ {typ:?} is the typ of the specification's {artifact:?} artifact; use JwtArtifactType::{artifact:?}"
         )));
     }
+    if let Some((_, protocol)) = OTHER_PROTOCOL_TYPS.iter().find(|(other, _)| *other == lowercase) {
+        return Err(FederationError::Configuration(format!(
+            "typ {typ:?} is the typ of {protocol}, which a Federation Entity Key SHOULD NOT sign (Section 3.1.1)"
+        )));
+    }
     Ok(typ)
 }
+
+/// `typ` values of other protocols that the specification itself shows next to federation
+/// artifacts, with what they are. Other protocols' `typ` values are the application's to avoid.
+const OTHER_PROTOCOL_TYPS: [(&str, &str); 1] = [(
+    "oauth-authz-req+jwt",
+    "a Request Object, which the RP signs with the keys of its openid_relying_party metadata (Section 12.1.1.1)",
+)];
 
 /// The `typ` a JWT is signed or verified under: one of the specification's artifacts, or an
 /// application's own (checked by [`application_typ`]).
@@ -386,13 +401,20 @@ impl JwtProcessor {
     ///
     /// A Federation Entity Key SHOULD NOT be used in other protocols (Section 3.1.1). Signing an
     /// application's own federation artifacts with it is the application's decision; the explicit
-    /// `typ` is what keeps them apart from the specification's artifacts and from each other.
+    /// `typ` keeps them apart from the specification's artifacts, and from each other when each
+    /// names its own. It does not keep the key out of other protocols: only `oauth-authz-req+jwt`,
+    /// the Request Object the specification shows (Section 12.1.1.1), is refused, and other
+    /// protocols' `typ` values, such as `dpop+jwt` or `at+jwt`, are the application's to avoid.
+    ///
+    /// Like [`sign_jwt`](Self::sign_jwt), it takes any key `jsonwebtoken` takes, a symmetric (HMAC)
+    /// one included. A Federation Entity Key is asymmetric: [`sign_federation_jwt_with_typ`] signs
+    /// with one.
     ///
     /// # Errors
     ///
     /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
-    /// `+jwt` media type subtype, or the `typ` of one of the specification's artifacts, for which [`sign_jwt`](Self::sign_jwt) and its
-    /// [`JwtArtifactType`] apply; and the errors of [`sign_jwt`](Self::sign_jwt).
+    /// `+jwt` media type subtype, the `typ` of one of the specification's artifacts, for which [`sign_jwt`](Self::sign_jwt) and its
+    /// [`JwtArtifactType`] apply, or `oauth-authz-req+jwt`; and the errors of [`sign_jwt`](Self::sign_jwt).
     ///
     /// Reference: OpenID Federation 1.0 - Section 3.1.1
     /// (<https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>) and RFC 8725
@@ -462,10 +484,18 @@ impl JwtProcessor {
     /// for its own federation artifacts. `exp` is required unless the processor's validation says
     /// otherwise, and is checked with `nbf` and `iat` as for the specification's artifacts.
     ///
+    /// The header's `typ` must be exactly `typ`, as for the specification's artifacts: another
+    /// case or an `application/` prefix, which RFC 7515 Section 4.1.9 lets a recipient accept, is
+    /// refused.
+    ///
+    /// Like [`verify_jwt`](Self::verify_jwt), it takes any key `jsonwebtoken` takes, a symmetric
+    /// (HMAC) one included. [`verify_jwt_with_jwks_typ`](Self::verify_jwt_with_jwks_typ) refuses a
+    /// symmetric key in a `jwks`.
+    ///
     /// # Errors
     ///
     /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
-    /// `+jwt` media type subtype, or the `typ` of one of the specification's artifacts, and the errors of [`verify_jwt`](Self::verify_jwt), among them
+    /// `+jwt` media type subtype, the `typ` of one of the specification's artifacts, or `oauth-authz-req+jwt`, and the errors of [`verify_jwt`](Self::verify_jwt), among them
     /// [`FederationError::InvalidJwtHeaderTyp`] when the header's `typ` is not exactly `typ`.
     ///
     /// Reference: OpenID Federation 1.0 - Section 3.1.1
@@ -550,12 +580,13 @@ impl JwtProcessor {
 
     /// [`verify_jwt_with_jwks`](Self::verify_jwt_with_jwks) for a JWT under `typ`, a `typ` the
     /// application defines for its own federation artifacts, such as a signed list verified
-    /// against its issuer's `jwks`.
+    /// against its issuer's `jwks`. The header's `typ` must be exactly `typ`, as in
+    /// [`verify_jwt_with_typ`](Self::verify_jwt_with_typ).
     ///
     /// # Errors
     ///
     /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
-    /// `+jwt` media type subtype, or the `typ` of one of the specification's artifacts, [`FederationError::InvalidSubordinateStatement`] when the key
+    /// `+jwt` media type subtype, the `typ` of one of the specification's artifacts, or `oauth-authz-req+jwt`, [`FederationError::InvalidSubordinateStatement`] when the key
     /// the `kid` names is a symmetric (`oct`) key, and the errors of
     /// [`verify_jwt_with_jwks`](Self::verify_jwt_with_jwks). The key errors share the variant of
     /// the specification's statements, though the JWT is the application's.
@@ -749,14 +780,17 @@ pub async fn sign_federation_jwt<T: Serialize + ?Sized>(
 ///
 /// A Federation Entity Key SHOULD NOT be used in other protocols (Section 3.1.1). Signing an
 /// application's own federation artifacts with it is the application's decision; the explicit
-/// `typ` is what keeps them apart from the specification's artifacts and from each other.
+/// `typ` keeps them apart from the specification's artifacts, and from each other when each
+/// names its own. It does not keep the key out of other protocols: only `oauth-authz-req+jwt`, the
+/// Request Object the specification shows (Section 12.1.1.1), is refused, and other protocols'
+/// `typ` values, such as `dpop+jwt` or `at+jwt`, are the application's to avoid.
 /// [`JwtProcessor::verify_jwt_with_jwks_typ`] verifies them.
 ///
 /// # Errors
 ///
 /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a `+jwt`
-/// media type subtype, or the `typ` of one of the specification's artifacts, for which [`sign_federation_jwt`] and its [`JwtArtifactType`]
-/// apply; and the errors of [`sign_federation_jwt`].
+/// media type subtype, the `typ` of one of the specification's artifacts, for which [`sign_federation_jwt`] and its [`JwtArtifactType`]
+/// apply, or `oauth-authz-req+jwt`; and the errors of [`sign_federation_jwt`].
 ///
 /// Reference: OpenID Federation 1.0 - Section 3.1.1
 /// (<https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>) and RFC 8725 Section 3.11
