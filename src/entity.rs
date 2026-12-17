@@ -261,7 +261,8 @@ impl SubordinateStatement {
     /// - `crit` is not `[]`, has no duplicates, names no claim this specification or RFC 7519
     ///   defines, and names only extension claims present in the statement (Section 13.4).
     /// - `constraints` pass [`Constraints::validate`](crate::Constraints::validate): naming
-    ///   constraints are fully qualified domain names (Section 6.2.2).
+    ///   constraints are fully qualified domain names (Section 6.2.2), and
+    ///   `allowed_entity_types` does not list `federation_entity` (Section 6.2.3).
     /// - `metadata_policy` passes [`validate_metadata_policy`](crate::validate_metadata_policy):
     ///   allowed operator values and combinations (Sections 6.1.2 and 6.1.3.1).
     /// - `metadata_policy_crit` is not `[]`, has no duplicates and names none of the standard

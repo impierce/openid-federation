@@ -1591,11 +1591,11 @@ mod tests {
     }
 
     /// An RP's metadata, with `client_name` "B".
-    fn relying_party_metadata(entity_id: &EntityId) -> StatementMetadata {
+    fn relying_party_metadata(entity_id: &EntityId, client_name: &str) -> StatementMetadata {
         serde_json::from_value(serde_json::json!({
             "openid_relying_party": {
                 "redirect_uris": [format!("{}/callback", entity_id.as_url())],
-                "client_name": "B"
+                "client_name": client_name
             }
         }))
         .unwrap()
@@ -1606,6 +1606,7 @@ mod tests {
     /// `second_serves_statement`. Returns the servers, which must outlive the discovery.
     async fn leaf_under_two_superiors(
         second_serves_statement: bool,
+        client_name: &str,
     ) -> (Vec<MockServer>, EntityId, EntityId, EntityId, EntityId) {
         let servers = vec![
             MockServer::start().await,
@@ -1622,7 +1623,7 @@ mod tests {
 
         let mut leaf_config =
             build_entity_configuration(&leaf_url, Some(vec![refusing_url.clone(), accepting_url.clone()]), None);
-        leaf_config.metadata = Some(relying_party_metadata(&leaf_url));
+        leaf_config.metadata = Some(relying_party_metadata(&leaf_url, client_name));
         mock_entity_configuration(&servers[0], encode_entity_configuration(&leaf_config)).await;
 
         for (server, intermediate) in [(&servers[1], &refusing_url), (&servers[2], &accepting_url)] {
@@ -1668,7 +1669,7 @@ mod tests {
     /// configuration it fetches once.
     #[tokio::test]
     async fn anchored_discovery_skips_a_chain_whose_metadata_does_not_resolve() {
-        let (servers, leaf_url, _, accepting_url, anchor_url) = leaf_under_two_superiors(true).await;
+        let (servers, leaf_url, _, accepting_url, anchor_url) = leaf_under_two_superiors(true, "B").await;
 
         let client = FederationClient::new().allow_insecure_http();
         let trust_chain = client
@@ -1704,7 +1705,7 @@ mod tests {
     /// as well as a later fetch failure.
     #[tokio::test]
     async fn anchored_discovery_reports_every_failed_path() {
-        let (_servers, leaf_url, refusing_url, accepting_url, anchor_url) = leaf_under_two_superiors(false).await;
+        let (_servers, leaf_url, refusing_url, accepting_url, anchor_url) = leaf_under_two_superiors(false, "B").await;
 
         let error = FederationClient::new()
             .allow_insecure_http()
@@ -1894,6 +1895,100 @@ mod tests {
             last.error
         );
         assert_eq!(superiors_server.received_requests().await.unwrap().len(), 256);
+    }
+
+    /// A failure may quote a fetched document, here the leaf's `client_name` in the policy error.
+    /// The error keeps a bounded part of every failure, so a large value cannot multiply into a
+    /// large error.
+    #[tokio::test]
+    async fn anchored_discovery_bounds_each_failure() {
+        let client_name = "B".repeat(100_000);
+        let (_servers, leaf_url, refusing_url, accepting_url, anchor_url) =
+            leaf_under_two_superiors(false, &client_name).await;
+
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor_url)))
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.len() < 4096, "{} bytes", message.len());
+        assert!(message.contains(&format!("path through {refusing_url}")), "{message}");
+        assert!(message.contains(" … "), "{message}");
+        assert!(message.contains("is not one of"), "{message}");
+        assert!(
+            message.contains(&format!("subordinate statement from {accepting_url}")),
+            "{message}"
+        );
+    }
+
+    /// An entity may list a Superior more than once. Discovery tries it once, so its failure is
+    /// not repeated in the error, nor a chain through it verified again.
+    #[tokio::test]
+    async fn anchored_discovery_tries_a_repeated_authority_hint_once() {
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let superior_server = MockServer::start().await;
+        let superior = EntityId::parse(&format!("http://{}", superior_server.address())).unwrap();
+        let leaf_config = build_entity_configuration(&leaf_url, Some(vec![superior.clone(); 3]), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+
+        let anchor = EntityId::parse("https://anchor.example.test").unwrap();
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor)))
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert_eq!(
+            message.matches(&format!("superior {superior} configuration")).count(),
+            1,
+            "{message}"
+        );
+        assert_eq!(superior_server.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// Discovery recurses once per Superior on a path, so a path may have at most 32 Superiors
+    /// above the leaf; here a path of 40 Intermediate Entities that never meets a trusted anchor.
+    #[tokio::test]
+    async fn anchored_discovery_bounds_path_length() {
+        const SUPERIORS: usize = 40;
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let mut spine: Vec<(MockServer, EntityId)> = Vec::new();
+        for _ in 0..SUPERIORS {
+            let server = MockServer::start().await;
+            let id = EntityId::parse(&format!("http://{}", server.address())).unwrap();
+            spine.push((server, id));
+        }
+
+        let leaf_config = build_entity_configuration(&leaf_url, Some(vec![spine[0].1.clone()]), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+        for (index, (server, id)) in spine.iter().enumerate() {
+            let hints = spine.get(index + 1).map(|(_, superior)| vec![superior.clone()]);
+            let config = build_entity_configuration(id, hints, Some(build_fetch_endpoint(id)));
+            mock_entity_configuration(server, encode_entity_configuration(&config)).await;
+            let subject = if index == 0 { &leaf_url } else { &spine[index - 1].1 };
+            mock_subordinate_statement(
+                server,
+                subject,
+                encode_entity_statement(&build_subordinate_statement(id, subject)),
+            )
+            .await;
+        }
+
+        let anchor = EntityId::parse("https://anchor.example.test").unwrap();
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor)))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("stopped at a path of 32 superiors"),
+            "{error}"
+        );
+        assert!(!spine[31].0.received_requests().await.unwrap().is_empty());
+        assert!(spine[32].0.received_requests().await.unwrap().is_empty());
     }
 
     /// The client refuses to fetch an `http` URL unless told otherwise, before any request.

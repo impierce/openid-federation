@@ -20,11 +20,15 @@ metadata policy could replace a leaf's `http` endpoint before the Resolved Metad
 1. Anchored discovery tries every path towards the given Trust Anchors, in `authority_hints`
    order, and returns the first chain that `TrustChain::try_new` accepts. Loop detection is local
    to the path, so two paths may share a Superior.
-2. One discovery fetches and verifies each Entity Configuration and Subordinate Statement once,
-   and stops after trying 256 Superiors, counting a Superior once on every path that tries it and
-   charging a try before its fetches. Neither paths that meet again at shared Superiors nor an
-   entity with many `authority_hints` can multiply the requests without bound.
-3. When no path succeeds, the error names why each one failed.
+2. One discovery fetches each Entity Configuration and Subordinate Statement once, and stops
+   after trying 256 Superiors, counting a Superior once on every path that tries it and charging
+   a try before its fetches. Neither paths that meet again at shared Superiors nor an entity with
+   many `authority_hints` can multiply the requests without bound. A Superior an entity lists
+   twice is tried once, and a path stops at 32 Superiors above the leaf, since discovery recurses
+   once per Superior.
+3. When no path succeeds, the error names why each one failed, keeping the first and last 512
+   bytes of each failure, so that a large fetched value a failure quotes cannot multiply into a
+   large error.
 4. `FederationClient` fetches only `https` URLs, and `ReqwestHttpClient::new` follows no redirect
    from `https` to another scheme. `TrustChain::try_new` refuses a statement whose `iss`, `sub`
    or `federation_entity` endpoint is not `https`, before any metadata policy applies.
@@ -35,8 +39,11 @@ metadata policy could replace a leaf's `http` endpoint before the Resolved Metad
 
 - Discovery finds a valid chain whenever one exists within the budget, and its error explains
   every failed path instead of the first or the last.
-- A federation with more than 256 Superior tries from one leaf fails discovery; real federations
-  have a handful of paths.
+- A federation with more than 256 Superior tries from one leaf, or a path of more than 32
+  Superiors, fails discovery; real federations have a handful of paths of a few Superiors.
+- Every path that reaches a trusted Trust Anchor is verified in full, signatures and metadata
+  policy, since its statements differ from those of other paths. The budget bounds those
+  verifications too.
 - Chains and endpoints over `http` fail by default. Tests against local mock servers opt in.
 - Other metadata URLs, such as an RP's `redirect_uris`, are not checked: the specification of
   those Entity Types decides their schemes.
