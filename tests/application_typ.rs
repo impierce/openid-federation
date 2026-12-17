@@ -203,6 +203,44 @@ async fn application_artifact_checks_time_claims() {
     assert!(verify(&signed(&fractional, LIST_TYP).await).is_err());
 }
 
+/// A processor whose validation refuses JWTs expiring within a margin refuses one that expires
+/// sooner, under an application `typ` as under the specification's, and accepts one that expires
+/// later.
+#[tokio::test]
+async fn expiry_margin_is_honoured() {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let validation = jsonwebtoken::Validation {
+        leeway: 0,
+        reject_tokens_expiring_in_less_than: 300,
+        ..Default::default()
+    };
+    let processor = JwtProcessor::with_validation(validation);
+    let jwks = jwks(EC_P256_JWK, "key");
+
+    let mut soon = claims();
+    soon["exp"] = json!(now + 100);
+    let error = processor
+        .verify_jwt_with_jwks_typ::<Value>(&signed(&soon, LIST_TYP).await, &jwks, LIST_TYP)
+        .unwrap_err();
+    assert!(error.to_string().to_lowercase().contains("expired"), "{error}");
+
+    let mut later = claims();
+    later["exp"] = json!(now + 1000);
+    processor
+        .verify_jwt_with_jwks_typ::<Value>(&signed(&later, LIST_TYP).await, &jwks, LIST_TYP)
+        .unwrap();
+
+    let signer = InMemorySigner::from_der(Algorithm::ES256, "key", EC_P256_DER).unwrap();
+    let statement =
+        openid_federation::sign_federation_jwt(&soon, openid_federation::JwtArtifactType::EntityStatement, &signer)
+            .await
+            .unwrap();
+    let error = processor
+        .verify_jwt_with_jwks::<Value>(&statement, &jwks, openid_federation::JwtArtifactType::EntityStatement)
+        .unwrap_err();
+    assert!(error.to_string().to_lowercase().contains("expired"), "{error}");
+}
+
 /// `JwtProcessor::sign_jwt_with_typ` and `verify_jwt_with_typ` do the same with keys at hand.
 #[test]
 fn processor_signs_and_verifies_with_keys() {

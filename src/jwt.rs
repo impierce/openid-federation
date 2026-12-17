@@ -303,15 +303,17 @@ struct TimeClaims {
 }
 
 impl TimeClaims {
-    /// Applies `validation`'s time checks the way `jsonwebtoken` does, including its leeway, and
-    /// checks that `iat`, when present, is not later than now plus the same leeway: the current
-    /// time MUST be after the time a statement was issued (Sections 3.2.1 and 10.2), and
-    /// `jsonwebtoken` does not check `iat`.
+    /// Applies `validation`'s time checks the way `jsonwebtoken` does, including its leeway and
+    /// `reject_tokens_expiring_in_less_than`, which refuses a JWT that expires within that many
+    /// seconds, and checks that `iat`, when present, is not later than now plus the same leeway:
+    /// the current time MUST be after the time a statement was issued (Sections 3.2.1 and 10.2),
+    /// and `jsonwebtoken` does not check `iat`.
     fn validate(&self, validation: &Validation) -> FederationResult<()> {
         use jsonwebtoken::errors::{Error, ErrorKind};
 
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let leeway = i64::try_from(validation.leeway).unwrap_or(i64::MAX);
+        let margin = i64::try_from(validation.reject_tokens_expiring_in_less_than).unwrap_or(i64::MAX);
 
         for (claim, value) in [("exp", self.exp), ("nbf", self.nbf)] {
             if value.is_none() && validation.required_spec_claims.contains(claim) {
@@ -320,7 +322,7 @@ impl TimeClaims {
         }
         if validation.validate_exp {
             if let Some(exp) = self.exp {
-                if exp < now.saturating_sub(leeway) {
+                if exp.saturating_sub(margin) < now.saturating_sub(leeway) {
                     return Err(Error::from(ErrorKind::ExpiredSignature).into());
                 }
             }
