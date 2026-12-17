@@ -511,3 +511,59 @@ async fn incomplete_resolved_metadata_makes_the_chain_invalid() {
     assert!(matches!(error, FederationError::TrustChainValidation(_)), "{error:?}");
     assert!(error.to_string().contains("openid_relying_party"), "{error}");
 }
+
+/// No location in the Resolved Metadata may use `http`, in any Entity Type, also when a policy
+/// puts it there: `issuer`, and parameters named `…_issuer`, `…_uri`, `…_uris` or `…_endpoint`,
+/// at any depth.
+#[tokio::test]
+async fn try_new_refuses_http_locations_in_resolved_metadata() {
+    let cases = [
+        (
+            json!({ "openid_relying_party": {
+                "redirect_uris": ["https://rp.example.org/callback", "http://rp.example.org/callback"]
+            } }),
+            json!({}),
+            "openid_relying_party.redirect_uris",
+        ),
+        (
+            json!({ "openid_relying_party": { "redirect_uris": ["https://rp.example.org/callback"] } }),
+            json!({ "metadata_policy": { "openid_relying_party": {
+                "logo_uri": { "value": "http://rp.example.org/logo.png" }
+            } } }),
+            "openid_relying_party.logo_uri",
+        ),
+        (
+            json!({ "example_issuer": { "credential_issuer": "http://rp.example.org" } }),
+            json!({}),
+            "example_issuer.credential_issuer",
+        ),
+        (
+            json!({ "example_server": { "mtls_endpoint_aliases": {
+                "token_endpoint": "http://rp.example.org/token"
+            } } }),
+            json!({}),
+            "example_server.mtls_endpoint_aliases.token_endpoint",
+        ),
+    ];
+    for (subject_metadata, superior, path) in cases {
+        let chain = chain_under_anchor(subject_metadata, superior).await;
+        let error = TrustChain::try_new(chain, &[]).unwrap_err();
+        assert!(matches!(error, FederationError::TrustChainValidation(_)), "{error:?}");
+        assert!(error.to_string().contains(&format!("{path}: http://")), "{error}");
+    }
+}
+
+/// Only `http` is refused: a native client's `redirect_uris` may use a scheme of its own, and a
+/// parameter that holds identifiers, such as `default_acr_values`, may hold `http` URIs.
+#[tokio::test]
+async fn try_new_accepts_other_schemes_and_http_identifiers() {
+    let chain = chain_under_anchor(
+        json!({ "openid_relying_party": {
+            "redirect_uris": ["com.example.app:/callback"],
+            "default_acr_values": ["http://eidas.europa.eu/LoA/high"]
+        } }),
+        json!({}),
+    )
+    .await;
+    TrustChain::try_new(chain, &[]).unwrap();
+}

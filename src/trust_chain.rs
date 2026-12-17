@@ -176,7 +176,9 @@ impl TrustChain {
     ///
     /// Every `iss` and `sub`, and every federation endpoint in a statement's `metadata`, must use
     /// `https`, before any metadata policy applies: a policy cannot make an `http` endpoint
-    /// acceptable. Only a [`FederationClient`](crate::FederationClient) built with
+    /// acceptable. No location in the subject's Resolved Metadata may use `http` either, such as
+    /// an RP's `redirect_uris` (see [`apply_metadata_policy`](crate::apply_metadata_policy)).
+    /// Only a [`FederationClient`](crate::FederationClient) built with
     /// [`allow_insecure_http`](crate::FederationClient::allow_insecure_http) builds chains that
     /// use `http`.
     ///

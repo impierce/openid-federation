@@ -283,7 +283,8 @@ impl FederationClient {
     }
 
     /// Permit `http` wherever the client otherwise requires `https`: in the URLs it fetches, and
-    /// in the Entity Identifiers and federation endpoints of the Trust Chains it builds.
+    /// in the Entity Identifiers, federation endpoints and Resolved Metadata locations of the
+    /// Trust Chains it builds.
     ///
     /// OpenID Federation 1.0 requires `https` for both, so only use this for tests and local
     /// development, never against a real federation.
