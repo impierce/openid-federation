@@ -23,8 +23,10 @@ pub trait HttpClient: Send + Sync {
     /// Send a `GET` request to `url` and return the response, whatever its status.
     ///
     /// Return an error when no response arrived (a network failure, for example). An
-    /// implementation may also return an error when the body of a 2xx response cannot be read;
-    /// [`ReqwestHttpClient`] does, and returns an empty body for an unreadable error response.
+    /// implementation may also return an error when the body of a 2xx response cannot be read or
+    /// is too large; [`ReqwestHttpClient`] does, and returns an empty body for an unreadable error
+    /// response. An implementation should bound the body it reads: discovery keeps the statements
+    /// it fetched in every Trust Chain it returns, up to 256 of them.
     /// [`FederationClient`] turns a status other than 2xx into [`FederationError::Endpoint`],
     /// reading the error response of OpenID Federation 1.0,
     /// [Section 8.9](https://openid.net/specs/openid-federation-1_0.html#section-8.9), from the
@@ -99,8 +101,11 @@ impl HttpResponse {
 
 /// Default HTTP client implementation using `reqwest`.
 ///
-/// The body of a response with a status other than 2xx is read up to 64 KiB; a longer body, or
-/// one that cannot be read, is returned empty, so [`FederationClient`] still reports the status.
+/// The body of a 2xx response is read up to 1 MiB, see
+/// [`with_max_body_size`](Self::with_max_body_size); a longer one is refused with
+/// [`FederationError::ResponseTooLarge`]. The body of a response with any other status is read up
+/// to 64 KiB; a longer body, or one that cannot be read, is returned empty, so
+/// [`FederationClient`] still reports the status.
 ///
 /// [`ReqwestHttpClient::new`] gives every request a deadline of 30 seconds, from connecting until
 /// the body is read, so a federation entity that stops sending cannot hold a fetch forever. It
@@ -108,7 +113,14 @@ impl HttpResponse {
 pub struct ReqwestHttpClient {
     client: Client,
     timeout: Option<std::time::Duration>,
+    max_body_size: usize,
 }
+
+/// The most bytes [`ReqwestHttpClient`] reads from the body of a 2xx response unless
+/// [`with_max_body_size`](ReqwestHttpClient::with_max_body_size) says otherwise. Entity
+/// Configurations and Subordinate Statements are a few KiB; a Subordinate listing of 1 MiB names
+/// some 20,000 entities.
+const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 
 /// The most redirects [`ReqwestHttpClient::new`] follows, as `reqwest`'s default policy does.
 const MAX_REDIRECTS: usize = 10;
@@ -153,20 +165,36 @@ impl ReqwestHttpClient {
         Self {
             client,
             timeout: Some(DEFAULT_TIMEOUT),
+            max_body_size: DEFAULT_MAX_BODY_BYTES,
         }
     }
 
     /// Create a `ReqwestHttpClient` with a custom `reqwest::Client`. The client's own timeouts
     /// and redirect policy apply; no deadline is added unless
     /// [`with_timeout`](Self::with_timeout) sets one. Its redirect policy must not follow a
-    /// redirect from `https` to another scheme, see [`HttpClient::get`].
+    /// redirect from `https` to another scheme, see [`HttpClient::get`]. The body of a 2xx response
+    /// is read up to 1 MiB, as for [`new`](Self::new).
     pub fn with_client(client: Client) -> Self {
-        Self { client, timeout: None }
+        Self {
+            client,
+            timeout: None,
+            max_body_size: DEFAULT_MAX_BODY_BYTES,
+        }
     }
 
     /// Give every request a deadline of `timeout`, from connecting until the body is read.
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Read at most `bytes` from the body of a 2xx response, 1 MiB unless set; a longer body is
+    /// refused with [`FederationError::ResponseTooLarge`], before it is read in full. Raise it to
+    /// list a federation of more Subordinates than fit in 1 MiB. Discovery keeps each statement
+    /// it fetched in every Trust Chain that contains it, up to 256 chains, so the limit bounds the
+    /// memory one discovery takes.
+    pub fn with_max_body_size(mut self, bytes: usize) -> Self {
+        self.max_body_size = bytes;
         self
     }
 }
@@ -196,10 +224,30 @@ async fn read_error_body(response: &mut reqwest::Response) -> String {
     }
 }
 
+/// Reads the body of a 2xx response, at most `limit` bytes. A body that says or turns out to be
+/// longer is refused once it passes the limit, so no more than `limit` bytes are held.
+async fn read_success_body(response: &mut reqwest::Response, url: &Url, limit: usize) -> FederationResult<String> {
+    let too_large = || FederationError::ResponseTooLarge {
+        url: Box::new(url.clone()),
+        limit,
+    };
+    if response.content_length().is_some_and(|length| length > limit as u64) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > limit {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
 #[async_trait]
 impl HttpClient for ReqwestHttpClient {
     async fn get(&self, url: Url) -> FederationResult<HttpResponse> {
-        let mut request = self.client.get(url);
+        let mut request = self.client.get(url.clone());
         if let Some(timeout) = self.timeout {
             request = request.timeout(timeout);
         }
@@ -211,7 +259,7 @@ impl HttpClient for ReqwestHttpClient {
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
         let body = if (200..300).contains(&status) {
-            response.text().await?
+            read_success_body(&mut response, &url, self.max_body_size).await?
         } else {
             read_error_body(&mut response).await
         };

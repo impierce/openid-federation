@@ -72,6 +72,16 @@ pub enum FederationError {
     #[error("Store error: {0}")]
     Store(#[from] StoreError),
 
+    /// A 2xx response whose body is larger than the client reads, see
+    /// [`ReqwestHttpClient::with_max_body_size`](crate::ReqwestHttpClient::with_max_body_size).
+    #[error("Response from {url} is larger than {limit} bytes")]
+    ResponseTooLarge {
+        /// The URL that was fetched.
+        url: Box<Url>,
+        /// The most bytes the client reads from the body of a 2xx response.
+        limit: usize,
+    },
+
     /// A federation endpoint, or a configuration endpoint, answered with an HTTP status other than
     /// 2xx
     #[error("{0}")]
