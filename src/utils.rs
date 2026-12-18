@@ -236,7 +236,11 @@ pub struct TrustChainDiscoveryFailure {
     /// or subordinate statement could not be resolved, or the trust anchor of a chain that failed
     /// validation.
     pub entity_id: EntityId,
-    /// Why the branch was skipped.
+    /// Why the branch was skipped. Its message, or an error response's description, keeps the
+    /// first and last 512 bytes; an error response's code is kept as sent, or the error response
+    /// dropped when its code is longer than 1 KiB. A `Jwt`, `Serialization`, `Http`, `Signing` or
+    /// `Store` error that a later path meets in the discovery's cache, or whose message is longer
+    /// than 1 KiB, is reported as [`FederationError::EntityResolution`] with its message.
     pub error: FederationError,
 }
 
@@ -451,7 +455,7 @@ impl FederationClient {
             trust_anchor_hints
         };
 
-        let mut search = AnchoredSearch::new(&trusted_anchors);
+        let mut search = DiscoverySearch::new(&trusted_anchors);
         search.configurations.insert(start_entity_id.clone(), Ok(start));
         self.discover_recursive(start_entity_id, &mut search)
             .await
@@ -479,6 +483,11 @@ impl FederationClient {
     ///
     /// Branches that cannot be resolved or authenticated are skipped silently. Use
     /// [`FederationClient::discover_all_trust_chains_with_failures`] to learn which ones.
+    ///
+    /// One call fetches each Entity Configuration and Subordinate Statement once, and tries at most
+    /// 256 Superiors, counting a Superior once on every path that tries it, and at most 32 on one
+    /// path. Chains beyond these limits are not found. Every chain found is verified in full, so a
+    /// statement on several chains is verified once for each.
     pub async fn discover_all_trust_chains(&self, start_entity_id: &EntityId) -> FederationResult<Vec<TrustChain>> {
         let discovery = self.discover_all_trust_chains_with_failures(start_entity_id).await?;
 
@@ -489,15 +498,20 @@ impl FederationClient {
         Ok(discovery.chains)
     }
 
-    /// Discover every authenticated trust chain reachable from a starting entity, and report every
-    /// branch that had to be skipped.
+    /// Discover every authenticated trust chain reachable from a starting entity, and report each
+    /// branch it tried and had to skip.
     ///
     /// Walks the same branches and returns the same chains as
-    /// [`FederationClient::discover_all_trust_chains`]. In addition, every skipped branch is
-    /// recorded as a [`TrustChainDiscoveryFailure`]: a superior whose configuration, federation
-    /// fetch endpoint or subordinate statement could not be resolved, a loop, or a found chain that
-    /// failed [`TrustChain::try_new`]. This lets callers tell an entity without trust chains from
+    /// [`FederationClient::discover_all_trust_chains`]. In addition, each branch it tried and had
+    /// to skip is recorded as a [`TrustChainDiscoveryFailure`]: a superior whose configuration,
+    /// federation fetch endpoint or subordinate statement could not be resolved, a loop, a found
+    /// chain that failed [`TrustChain::try_new`], or a path stopped at 32 Superiors. This lets callers tell an entity without trust chains from
     /// one whose superiors could not be reached.
+    ///
+    /// Once 256 Superiors were tried, counting a Superior once on every path that tries it,
+    /// discovery tries no further one and records a single failure that names the first Superior
+    /// it did not try; the Superiors after it are not listed. The chains and failures found until
+    /// then are returned.
     ///
     /// # Returns
     /// The discovered chains and failures, which may both be empty. Fails only if the starting
@@ -507,10 +521,9 @@ impl FederationClient {
         start_entity_id: &EntityId,
     ) -> FederationResult<TrustChainDiscovery> {
         let mut discovery = TrustChainDiscovery::default();
-        let mut visited = HashSet::new();
-        let mut chain = Vec::new();
+        let mut search = DiscoverySearch::new(&[]);
 
-        self.discover_all_recursive(start_entity_id, &mut visited, &mut chain, &mut discovery)
+        self.discover_all_recursive(start_entity_id, &mut search, &mut discovery)
             .await?;
 
         Ok(discovery)
@@ -531,7 +544,7 @@ impl FederationClient {
     fn discover_recursive<'a>(
         &'a self,
         entity_id: &'a EntityId,
-        search: &'a mut AnchoredSearch<'_>,
+        search: &'a mut DiscoverySearch<'_>,
     ) -> Pin<Box<dyn Future<Output = FederationResult<Box<TrustChain>>> + Send + 'a>> {
         Box::pin(async move {
             if search.visited.contains(entity_id) {
@@ -556,7 +569,7 @@ impl FederationClient {
     async fn discover_from(
         &self,
         entity_id: &EntityId,
-        search: &mut AnchoredSearch<'_>,
+        search: &mut DiscoverySearch<'_>,
     ) -> FederationResult<Box<TrustChain>> {
         let (subject_id, authority_hints) = match self.anchored_step(entity_id, search).await? {
             AnchoredStep::Anchor(trust_chain) => return Ok(trust_chain),
@@ -587,7 +600,7 @@ impl FederationClient {
             let subordinate_jwt = match self.superior_statement(superior_id, subject_id, search).await {
                 Ok(jwt) => jwt,
                 Err(failure) => {
-                    failures.push(bounded_failure(failure));
+                    failures.push(bounded_failure(failure.describe(superior_id)));
                     continue;
                 }
             };
@@ -618,7 +631,7 @@ impl FederationClient {
     async fn anchored_step(
         &self,
         entity_id: &EntityId,
-        search: &mut AnchoredSearch<'_>,
+        search: &mut DiscoverySearch<'_>,
     ) -> FederationResult<AnchoredStep> {
         // Binds the fetched document to `entity_id`, so that a trusted anchor's entry in the
         // chain is really the configuration served by (and self-signed by) that anchor.
@@ -667,67 +680,65 @@ impl FederationClient {
     /// The subordinate statement `superior_id` publishes about `subject_id`, or why it could
     /// not be resolved.
     ///
-    /// Kept out of `discover_from`, which stays on the stack while discovery recurses above
-    /// `superior_id`, so that the stack of one recursion level stays small.
+    /// Kept out of `discover_from` and `discover_all_from`, which stay on the stack while
+    /// discovery recurses above `superior_id`, so that the stack of one recursion level stays
+    /// small.
     async fn superior_statement(
         &self,
         superior_id: &EntityId,
         subject_id: &EntityId,
-        search: &mut AnchoredSearch<'_>,
-    ) -> Result<String, String> {
+        search: &mut DiscoverySearch<'_>,
+    ) -> Result<String, SuperiorFailure> {
         let (_, superior_config) = self
             .cached_entity_configuration(superior_id, search)
             .await
-            .map_err(|err| format!("superior {} configuration: {}", superior_id, err))?;
+            .map_err(SuperiorFailure::Configuration)?;
 
         let fetch_endpoint = superior_config
             .metadata
             .as_ref()
             .and_then(|m| m.federation_entity())
             .and_then(|f| f.federation_fetch_endpoint.clone())
-            .ok_or_else(|| format!("superior {} has no federation_fetch_endpoint", superior_id))?;
+            .ok_or(SuperiorFailure::NoFetchEndpoint)?;
 
         self.cached_subordinate_statement(superior_id, &superior_config.jwks, &fetch_endpoint, subject_id, search)
             .await
-            .map_err(|err| {
-                format!(
-                    "subordinate statement from {} via {}: {}",
-                    superior_id, fetch_endpoint, err
-                )
-            })
+            .map_err(|error| SuperiorFailure::Statement { fetch_endpoint, error })
     }
 
     /// [`resolve_entity_configuration`](Self::resolve_entity_configuration), once per entity in
-    /// one anchored discovery.
+    /// one discovery. A later lookup of a failed entity gets a copy of the error, see
+    /// [`cached_error`].
     async fn cached_entity_configuration(
         &self,
         entity_id: &EntityId,
-        search: &mut AnchoredSearch<'_>,
+        search: &mut DiscoverySearch<'_>,
     ) -> FederationResult<(String, EntityConfiguration)> {
         if let Some(cached) = search.configurations.get(entity_id) {
-            return cached.clone().map_err(FederationError::EntityResolution);
+            return copy_result(cached);
         }
         let result = self.resolve_entity_configuration(entity_id).await;
         search.configurations.insert(
             entity_id.clone(),
-            result.as_ref().map(Clone::clone).map_err(ToString::to_string),
+            result.as_ref().map(Clone::clone).map_err(cached_error),
         );
         result
     }
 
     /// [`resolve_subordinate_statement`](Self::resolve_subordinate_statement), once per Superior
-    /// and subject in one anchored discovery.
+    /// and subject in one discovery, with the errors of later lookups as in
+    /// [`cached_entity_configuration`](Self::cached_entity_configuration).
     async fn cached_subordinate_statement(
         &self,
         superior: &EntityId,
         superior_keys: &crate::JwkSet,
         federation_fetch_endpoint: &Url,
         subject: &EntityId,
-        search: &mut AnchoredSearch<'_>,
+        search: &mut DiscoverySearch<'_>,
     ) -> FederationResult<String> {
         let key = (superior.clone(), subject.clone());
         if let Some(cached) = search.statements.get(&key) {
-            return cached.clone().map_err(FederationError::EntityResolution);
+            return copy_result(cached);
         }
         let result = self
             .resolve_subordinate_statement(superior, superior_keys, federation_fetch_endpoint, subject)
@@ -735,7 +746,7 @@ impl FederationClient {
             .map(|(jwt, _)| jwt);
         search
             .statements
-            .insert(key, result.as_ref().map(Clone::clone).map_err(ToString::to_string));
+            .insert(key, result.as_ref().map(Clone::clone).map_err(cached_error));
         result
     }
 
@@ -743,132 +754,140 @@ impl FederationClient {
     ///
     /// Keep this function separate from `discover_recursive`: all-chains discovery is
     /// intentionally best-effort and continues exploring siblings when one branch fails,
-    /// recording the failure in `discovery`, while anchored discovery fails fast.
+    /// recording the failure in `discovery`, while anchored discovery stops at the first chain
+    /// that verifies. Both share the fetch cache and the budget of `DiscoverySearch`.
     ///
-    /// Returns an error only if `entity_id` itself cannot be resolved or closes a loop; the
-    /// caller records that as a failure of its branch.
+    /// Returns an error only if `entity_id` itself cannot be resolved, closes a loop or has
+    /// Superiors beyond [`MAX_PATH_SUPERIORS`]; the caller records that as a failure of its
+    /// branch.
     fn discover_all_recursive<'a>(
         &'a self,
         entity_id: &'a EntityId,
-        visited: &'a mut HashSet<EntityId>,
-        chain: &'a mut Vec<String>,
+        search: &'a mut DiscoverySearch<'_>,
         discovery: &'a mut TrustChainDiscovery,
     ) -> Pin<Box<dyn Future<Output = FederationResult<()>> + Send + 'a>> {
         Box::pin(async move {
-            if visited.contains(entity_id) {
+            if search.visited.contains(entity_id) {
                 return Err(FederationError::EntityResolution(format!(
                     "Loop detected in trust chain discovery at entity: {}",
                     entity_id
                 )));
             }
-            visited.insert(entity_id.clone());
+            search.visited.insert(entity_id.clone());
+            let entry_len = search.chain.len();
 
-            let result = async {
-                // Binds the fetched document to `entity_id`; a terminal configuration that claims
-                // another entity's identity is rejected here instead of becoming a chain's anchor.
-                let (config_jwt, config) = self.resolve_entity_configuration(entity_id).await?;
-                // Superiors are asked about the entity under the identifier it publishes, which may be
-                // spelled differently from `entity_id`, e.g. from an authority hint with a trailing `/`.
-                let subject_id = &config.claims.sub;
-                let is_leaf = chain.is_empty();
+            let result = self.discover_all_from(entity_id, search, discovery).await;
 
-                if is_leaf {
-                    chain.push(config_jwt);
-                } else {
-                    // Every superior ends a chain, not only one without superiors of its own: a
-                    // Trust Anchor may also act as an Intermediate Entity in another federation
-                    // (Section 4.1), and which anchors to trust is the caller's decision.
-                    chain.push(config_jwt);
-                    match TrustChain::verify(chain.clone(), &self.understood_claims(), self.allow_insecure_http) {
-                        Ok(trust_chain) => discovery.chains.push(trust_chain),
-                        Err(error) => discovery.failures.push(TrustChainDiscoveryFailure {
-                            entity_id: entity_id.clone(),
-                            error,
-                        }),
-                    }
-                    // Backtrack: the configuration ends this chain only, longer ones continue with
-                    // the subordinate statements about this entity.
-                    chain.pop();
-                }
-
-                let authority_hints = match config.authority_hints {
-                    Some(hints) if !hints.is_empty() => hints,
-                    _ => {
-                        if is_leaf {
-                            chain.pop();
-                        }
-
-                        return Ok(());
-                    }
-                };
-
-                for superior_id in authority_hints.iter() {
-                    let skip = |error| TrustChainDiscoveryFailure {
-                        entity_id: superior_id.clone(),
-                        error,
-                    };
-
-                    let (_, superior_config) = match self.resolve_entity_configuration(superior_id).await {
-                        Ok(resolved) => resolved,
-                        Err(err) => {
-                            discovery.failures.push(skip(err));
-                            continue;
-                        }
-                    };
-
-                    let fetch_endpoint = match superior_config
-                        .metadata
-                        .as_ref()
-                        .and_then(|m| m.federation_entity())
-                        .and_then(|f| f.federation_fetch_endpoint.clone())
-                    {
-                        Some(endpoint) => endpoint,
-                        None => {
-                            discovery.failures.push(skip(FederationError::EntityResolution(format!(
-                                "Superior {} has no federation_fetch_endpoint",
-                                superior_id
-                            ))));
-                            continue;
-                        }
-                    };
-
-                    let (subordinate_jwt, _) = match self
-                        .resolve_subordinate_statement(superior_id, &superior_config.jwks, &fetch_endpoint, subject_id)
-                        .await
-                    {
-                        Ok(resolved) => resolved,
-                        Err(err) => {
-                            discovery.failures.push(skip(err));
-                            continue;
-                        }
-                    };
-
-                    chain.push(subordinate_jwt);
-
-                    let branch_result = self
-                        .discover_all_recursive(superior_id, visited, chain, discovery)
-                        .await;
-
-                    // Remove the subordinate statement that was added for this child branch.
-                    chain.pop();
-
-                    if let Err(err) = branch_result {
-                        discovery.failures.push(skip(err));
-                    }
-                }
-
-                // Backtrack the leaf configuration pushed by this frame.
-                if is_leaf {
-                    chain.pop();
-                }
-
-                Ok(())
-            }
-            .await;
-
-            visited.remove(entity_id);
+            // Backtrack, so that a sibling path may pass through this entity again.
+            search.chain.truncate(entry_len);
+            search.visited.remove(entity_id);
             result
         })
+    }
+
+    /// The body of `discover_all_recursive` for `entity_id`, which the caller marked as visited.
+    async fn discover_all_from(
+        &self,
+        entity_id: &EntityId,
+        search: &mut DiscoverySearch<'_>,
+        discovery: &mut TrustChainDiscovery,
+    ) -> FederationResult<()> {
+        let Some((subject_id, authority_hints)) = self.all_chains_step(entity_id, search, discovery).await? else {
+            return Ok(());
+        };
+        let subject_id = &subject_id;
+
+        let mut tried: HashSet<&EntityId> = HashSet::new();
+        for superior_id in authority_hints.iter() {
+            // A Superior listed twice would yield the same chains and failures again.
+            if !tried.insert(superior_id) {
+                continue;
+            }
+            let skip = |error| TrustChainDiscoveryFailure {
+                entity_id: superior_id.clone(),
+                error: bounded_error(error),
+            };
+
+            // As in anchored discovery, every try is charged before its fetches. Once the budget
+            // is spent no Superior is tried on any path, and the first that is not tried records
+            // why.
+            if search.tries_left == 0 {
+                if !search.tries_spent_recorded {
+                    search.tries_spent_recorded = true;
+                    discovery
+                        .failures
+                        .push(skip(FederationError::EntityResolution(superior_tries_spent())));
+                }
+                break;
+            }
+            search.tries_left -= 1;
+
+            let subordinate_jwt = match self.superior_statement(superior_id, subject_id, search).await {
+                Ok(jwt) => jwt,
+                Err(failure) => {
+                    discovery.failures.push(skip(failure.into_error(superior_id)));
+                    continue;
+                }
+            };
+
+            let rollback_len = search.chain.len();
+            search.chain.push(subordinate_jwt);
+            let branch_result = self.discover_all_recursive(superior_id, search, discovery).await;
+            // Remove the subordinate statement that was added for this branch.
+            search.chain.truncate(rollback_len);
+
+            if let Err(err) = branch_result {
+                discovery.failures.push(skip(err));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Ends a chain at `entity_id`, unless it is the starting entity, and names the identifier
+    /// its Superiors are asked about and the Superiors to try next, if it has any.
+    ///
+    /// Kept out of `discover_all_from`, which stays on the stack while discovery recurses, like
+    /// `superior_statement`.
+    async fn all_chains_step(
+        &self,
+        entity_id: &EntityId,
+        search: &mut DiscoverySearch<'_>,
+        discovery: &mut TrustChainDiscovery,
+    ) -> FederationResult<Option<(EntityId, Vec<EntityId>)>> {
+        // Binds the fetched document to `entity_id`; a terminal configuration that claims another
+        // entity's identity is rejected here instead of becoming a chain's anchor.
+        let (config_jwt, config) = self.cached_entity_configuration(entity_id, search).await?;
+
+        if search.chain.is_empty() {
+            search.chain.push(config_jwt);
+        } else {
+            // Every superior ends a chain, not only one without superiors of its own: a Trust
+            // Anchor may also act as an Intermediate Entity in another federation (Section 4.1),
+            // and which anchors to trust is the caller's decision.
+            let mut trust_chain = search.chain.clone();
+            trust_chain.push(config_jwt);
+            match TrustChain::verify(trust_chain, &self.understood_claims(), self.allow_insecure_http) {
+                Ok(trust_chain) => discovery.chains.push(trust_chain),
+                Err(error) => discovery.failures.push(TrustChainDiscoveryFailure {
+                    entity_id: entity_id.clone(),
+                    error: bounded_error(error),
+                }),
+            }
+        }
+
+        let Some(authority_hints) = config.authority_hints.filter(|hints| !hints.is_empty()) else {
+            return Ok(None);
+        };
+
+        // As in anchored discovery: `visited` holds the path, `entity_id` included.
+        if search.visited.len() > MAX_PATH_SUPERIORS {
+            return Err(FederationError::EntityResolution(path_too_long()));
+        }
+
+        // Superiors are asked about the entity under the identifier it publishes, which may be
+        // spelled differently from `entity_id`, e.g. from an authority hint with a trailing `/`.
+        Ok(Some((config.claims.sub, authority_hints)))
     }
 
     /// List entities from a federation list endpoint.
@@ -970,24 +989,62 @@ pub(crate) fn require_https(url: &Url, allow_insecure_http: bool) -> FederationR
     }
 }
 
-/// The most Superiors one anchored discovery tries, counting a Superior once on every path that
-/// tries it. A try fetches at most a configuration and a subordinate statement, so this bounds the
-/// requests of one discovery.
+/// The most Superiors one discovery, anchored or of all chains, tries, counting a Superior once on
+/// every path that tries it. A try fetches at most a configuration and a subordinate statement, so
+/// this bounds the requests of one discovery.
 const MAX_SUPERIOR_TRIES: usize = 256;
 
-/// The most Superiors on one path of an anchored discovery, above the starting entity. Discovery
-/// recurses once per Superior on the path, so this bounds the stack it needs.
+/// The most Superiors on one path of a discovery, above the starting entity. Discovery recurses
+/// once per Superior on the path, so this bounds the stack it needs.
 const MAX_PATH_SUPERIORS: usize = 32;
 
-/// The most bytes an anchored discovery's error keeps of why one Superior failed. A failure may
-/// quote a fetched document, such as a metadata value a policy refused, and the error names
+/// The most bytes a discovery keeps of why one Superior failed. A failure may quote a fetched
+/// document, such as a metadata value a policy refused, and a discovery records a failure for
 /// every Superior tried.
 const MAX_FAILURE_LEN: usize = 1024;
 
+/// Why a Superior's subordinate statement about a subject could not be resolved.
+enum SuperiorFailure {
+    Configuration(FederationError),
+    NoFetchEndpoint,
+    Statement {
+        fetch_endpoint: Url,
+        error: FederationError,
+    },
+}
+
+impl SuperiorFailure {
+    /// The failure as anchored discovery's error names it.
+    fn describe(self, superior_id: &EntityId) -> String {
+        match self {
+            Self::Configuration(error) => format!("superior {} configuration: {}", superior_id, error),
+            Self::NoFetchEndpoint => format!("superior {} has no federation_fetch_endpoint", superior_id),
+            Self::Statement { fetch_endpoint, error } => {
+                format!(
+                    "subordinate statement from {} via {}: {}",
+                    superior_id, fetch_endpoint, error
+                )
+            }
+        }
+    }
+
+    /// The failure as all-chains discovery records it.
+    fn into_error(self, superior_id: &EntityId) -> FederationError {
+        match self {
+            Self::Configuration(error) | Self::Statement { error, .. } => error,
+            Self::NoFetchEndpoint => {
+                FederationError::EntityResolution(format!("Superior {} has no federation_fetch_endpoint", superior_id))
+            }
+        }
+    }
+}
+
+/// Why a discovery stopped once [`MAX_SUPERIOR_TRIES`] were spent.
 fn superior_tries_spent() -> String {
     format!("Trust chain discovery stopped after trying {MAX_SUPERIOR_TRIES} superiors")
 }
 
+/// Why a discovery stopped a path at [`MAX_PATH_SUPERIORS`].
 fn path_too_long() -> String {
     format!("Trust chain discovery stopped at a path of {MAX_PATH_SUPERIORS} superiors")
 }
@@ -1009,6 +1066,91 @@ fn bounded_failure(failure: String) -> String {
     format!("{} … {}", &failure[..head_end], &failure[tail_start..])
 }
 
+/// The kind and message of `error`, for the kinds whose message is all they carry.
+fn message_kind(error: &FederationError) -> Option<(ErrorKind, &str)> {
+    use FederationError as E;
+    let (kind, message): (ErrorKind, &String) = match error {
+        E::InvalidSubordinateStatement(message) => (E::InvalidSubordinateStatement, message),
+        E::TrustChainValidation(message) => (E::TrustChainValidation, message),
+        E::EntityResolution(message) => (E::EntityResolution, message),
+        E::MissingField(message) => (E::MissingField, message),
+        E::InvalidMetadata(message) => (E::InvalidMetadata, message),
+        E::InvalidTrustMark(message) => (E::InvalidTrustMark, message),
+        E::Configuration(message) => (E::Configuration, message),
+        E::InvalidJwtHeaderTyp(message) => (E::InvalidJwtHeaderTyp, message),
+        _ => return None,
+    };
+    Some((kind, message))
+}
+
+/// A kind of [`FederationError`] that holds only a message.
+type ErrorKind = fn(String) -> FederationError;
+
+/// A copy of a cached fetch result: [`copy_error`] for a failure.
+fn copy_result<T: Clone>(cached: &Result<T, FederationError>) -> FederationResult<T> {
+    match cached {
+        Ok(value) => Ok(value.clone()),
+        Err(error) => Err(copy_error(error)),
+    }
+}
+
+/// The copy of `error` the discovery cache keeps: [`copy_error`], [`bounded_error`].
+fn cached_error(error: &FederationError) -> FederationError {
+    bounded_error(copy_error(error))
+}
+
+/// A copy of `error`, of the same kind. `FederationError` cannot be cloned, since some kinds
+/// wrap errors of other crates; those become [`FederationError::EntityResolution`] with their
+/// message.
+fn copy_error(error: &FederationError) -> FederationError {
+    if let Some((kind, message)) = message_kind(error) {
+        return kind(message.to_owned());
+    }
+    match error {
+        FederationError::Url(error) => FederationError::Url(*error),
+        FederationError::Endpoint(error) => FederationError::Endpoint(error.clone()),
+        FederationError::TrustMarkRejected(rejection) => FederationError::TrustMarkRejected(rejection.clone()),
+        other => FederationError::EntityResolution(other.to_string()),
+    }
+}
+
+/// `error` with what it quotes of a fetched document cut as [`bounded_failure`] cuts a failure:
+/// the message of a kind that carries only one, and an endpoint's error description. An
+/// endpoint's error code is the server's machine-readable value and is never rewritten: an error
+/// response whose code is too long is dropped, keeping the status. Any other kind whose message
+/// is too long becomes [`FederationError::EntityResolution`] with that message cut, since it
+/// cannot be cut in place.
+fn bounded_error(error: FederationError) -> FederationError {
+    if let Some((kind, message)) = message_kind(&error) {
+        if message.len() <= MAX_FAILURE_LEN {
+            return error;
+        }
+        return kind(bounded_failure(message.to_owned()));
+    }
+    match error {
+        FederationError::Endpoint(mut endpoint) => {
+            let code_too_long = endpoint.response.as_ref().is_some_and(
+                |response| matches!(&response.error, crate::ErrorCode::Other(code) if code.len() > MAX_FAILURE_LEN),
+            );
+            if code_too_long {
+                endpoint.response = None;
+            }
+            if let Some(response) = endpoint.response.as_mut() {
+                response.error_description = bounded_failure(std::mem::take(&mut response.error_description));
+            }
+            FederationError::Endpoint(endpoint)
+        }
+        other => {
+            let message = other.to_string();
+            if message.len() <= MAX_FAILURE_LEN {
+                other
+            } else {
+                FederationError::EntityResolution(bounded_failure(message))
+            }
+        }
+    }
+}
+
 /// What anchored discovery does at one entity on its path.
 enum AnchoredStep {
     /// The entity is a trusted anchor, and the path to it a verified Trust Chain.
@@ -1021,18 +1163,21 @@ enum AnchoredStep {
     },
 }
 
-/// The state of one anchored discovery: the path being tried, and what was fetched, so that paths
-/// that meet again at a Superior fetch and verify nothing twice.
-struct AnchoredSearch<'a> {
+/// The state of one discovery: the path being tried, and what was fetched, so that paths that meet
+/// again at a Superior fetch and verify nothing twice.
+struct DiscoverySearch<'a> {
+    /// The Trust Anchors of an anchored discovery; empty for all-chains discovery.
     trusted_anchors: &'a [EntityId],
     visited: HashSet<EntityId>,
     chain: Vec<String>,
-    configurations: HashMap<EntityId, Result<(String, EntityConfiguration), String>>,
-    statements: HashMap<(EntityId, EntityId), Result<String, String>>,
+    configurations: HashMap<EntityId, Result<(String, EntityConfiguration), FederationError>>,
+    statements: HashMap<(EntityId, EntityId), Result<String, FederationError>>,
     tries_left: usize,
+    /// Whether all-chains discovery recorded that the budget was spent, which it does once.
+    tries_spent_recorded: bool,
 }
 
-impl<'a> AnchoredSearch<'a> {
+impl<'a> DiscoverySearch<'a> {
     fn new(trusted_anchors: &'a [EntityId]) -> Self {
         Self {
             trusted_anchors,
@@ -1041,6 +1186,7 @@ impl<'a> AnchoredSearch<'a> {
             configurations: HashMap::new(),
             statements: HashMap::new(),
             tries_left: MAX_SUPERIOR_TRIES,
+            tries_spent_recorded: false,
         }
     }
 }
@@ -1073,6 +1219,43 @@ mod tests {
         assert!(!follows_redirect(Some(&https), &url("ftp://ta.example.org/fetch")));
         assert!(follows_redirect(Some(&http), &https));
         assert!(follows_redirect(Some(&http), &url("http://other.example.org/fetch")));
+    }
+
+    #[test]
+    fn bounded_error_keeps_the_endpoint_error_code_as_sent() {
+        let endpoint_error = |code: String, description: String| {
+            FederationError::Endpoint(Box::new(EndpointError {
+                url: Url::parse("https://ta.example.org/fetch").unwrap(),
+                status: 400,
+                response: Some(ErrorResponse::new(crate::ErrorCode::Other(code), description)),
+            }))
+        };
+
+        let FederationError::Endpoint(kept) = bounded_error(endpoint_error("x".repeat(1024), "d".repeat(5000))) else {
+            panic!("an endpoint error stays one");
+        };
+        let response = kept.response.expect("a code that fits is kept");
+        assert_eq!(response.error, crate::ErrorCode::Other("x".repeat(1024)));
+        assert!(response.error_description.len() < 1100);
+
+        let FederationError::Endpoint(dropped) = bounded_error(endpoint_error("x".repeat(1025), "short".into())) else {
+            panic!("an endpoint error stays one");
+        };
+        assert_eq!(dropped.status, 400);
+        assert_eq!(dropped.response, None, "a code too long to keep is not rewritten");
+    }
+
+    #[test]
+    fn bounded_error_bounds_kinds_that_wrap_other_errors() {
+        let short = bounded_error(FederationError::Store(crate::StoreError::msg("unavailable")));
+        assert!(matches!(short, FederationError::Store(_)), "{short:?}");
+
+        let long = bounded_error(FederationError::Store(crate::StoreError::msg("s".repeat(5000))));
+        let FederationError::EntityResolution(message) = long else {
+            panic!("expected EntityResolution, got {long:?}");
+        };
+        assert!(message.len() < 1100, "{} bytes", message.len());
+        assert!(message.contains(" … "));
     }
 
     #[test]
