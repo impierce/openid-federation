@@ -7,8 +7,8 @@ use url::Url;
 
 use crate::types::STANDARD_POLICY_OPERATORS;
 use crate::{
-    extract_claims_unverified, sign_federation_jwt, Constraints, EntityId, EntityMetadata, FederationError,
-    FederationResult, JwkSet, JwtArtifactType, JwtClaims, JwtProcessor, PolicyOperators, Signer, TrustMarkEntry,
+    extract_claims_unverified, sign_federation_jwt, Constraints, EntityId, FederationError, FederationResult, JwkSet,
+    JwtArtifactType, JwtClaims, JwtProcessor, PolicyOperators, Signer, StatementMetadata, TrustMarkEntry,
     TrustMarkIssuers, TrustMarkOwners, UrlValidator,
 };
 
@@ -26,7 +26,7 @@ pub struct SubordinateStatement {
     pub crit: Option<Vec<String>>,
     pub jwks: JwkSet,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<EntityMetadata>,
+    pub metadata: Option<StatementMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata_policy: Option<HashMap<String, HashMap<String, PolicyOperators>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,7 +50,7 @@ pub struct EntityConfiguration {
     pub crit: Option<Vec<String>>,
     pub jwks: JwkSet,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<EntityMetadata>,
+    pub metadata: Option<StatementMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trust_anchor_hints: Option<Vec<EntityId>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,7 +93,7 @@ impl SubordinateStatement {
         self
     }
 
-    pub fn with_metadata(mut self, metadata: EntityMetadata) -> Self {
+    pub fn with_metadata(mut self, metadata: StatementMetadata) -> Self {
         self.metadata = Some(metadata);
         self
     }
@@ -261,7 +261,8 @@ impl SubordinateStatement {
     /// - `crit` is not `[]`, has no duplicates, names no claim this specification or RFC 7519
     ///   defines, and names only extension claims present in the statement (Section 13.4).
     /// - `constraints` pass [`Constraints::validate`](crate::Constraints::validate): naming
-    ///   constraints are fully qualified domain names (Section 6.2.2).
+    ///   constraints are fully qualified domain names (Section 6.2.2), and
+    ///   `allowed_entity_types` does not list `federation_entity` (Section 6.2.3).
     /// - `metadata_policy` passes [`validate_metadata_policy`](crate::validate_metadata_policy):
     ///   allowed operator values and combinations (Sections 6.1.2 and 6.1.3.1).
     /// - `metadata_policy_crit` is not `[]`, has no duplicates and names none of the standard
@@ -473,7 +474,7 @@ pub struct SubordinateStatementBuilder {
     jwks: JwkSet,
     issued_at: Option<i64>,
     expiry: Option<Expiry>,
-    metadata: Option<EntityMetadata>,
+    metadata: Option<StatementMetadata>,
     metadata_policy: Option<HashMap<String, HashMap<String, PolicyOperators>>>,
     metadata_policy_crit: Option<Vec<String>>,
     constraints: Option<Constraints>,
@@ -504,7 +505,7 @@ impl SubordinateStatementBuilder {
 
     /// Metadata the Superior overrides for the subject. It applies only to the Entity Types the
     /// subject declares, and only to the subject (Section 3.1.3).
-    pub fn metadata(mut self, metadata: EntityMetadata) -> Self {
+    pub fn metadata(mut self, metadata: StatementMetadata) -> Self {
         self.metadata = Some(metadata);
         self
     }
@@ -596,26 +597,26 @@ impl SubordinateStatementBuilder {
     }
 }
 
-/// Checks the metadata of a statement this crate is about to sign. `federation_entity` goes
-/// through [`FederationEntityMetadata::validate`](crate::FederationEntityMetadata::validate):
-/// `https` federation endpoints without a fragment, and no `none` in
-/// `endpoint_auth_signing_alg_values_supported`. The typed `openid_provider`,
-/// `openid_relying_party` and `oauth_authorization_server` metadata go through their own
-/// `validate`: no `additional` member repeats a typed parameter, which would appear twice in the
-/// signed JSON. Like the Entity Identifier check, it runs when signing only.
+/// Checks the metadata of a statement this crate is about to sign: `federation_entity` goes
+/// through [`FederationEntityMetadata::validate`](crate::FederationEntityMetadata::validate),
+/// so its federation endpoints use `https` without a fragment, and
+/// `endpoint_auth_signing_alg_values_supported` does not list `none`. The other members are
+/// JSON objects as [`StatementMetadata`] holds them, so no parameter can appear twice. Like the
+/// Entity Identifier check, it runs when signing; of a statement fetched from another entity,
+/// [`TrustChain::try_new`](crate::TrustChain::try_new) checks the scheme only.
 ///
-/// Reference: OpenID Federation 1.0 - Sections 5.1.1 to 5.1.4
-/// (<https://openid.net/specs/openid-federation-1_0.html#section-5.1>)
-fn validate_metadata_for_signing(metadata: Option<&EntityMetadata>) -> FederationResult<()> {
-    match metadata {
-        Some(metadata) => metadata.validate_typed_members(),
+/// Reference: OpenID Federation 1.0 - Section 5.1.1
+/// (<https://openid.net/specs/openid-federation-1_0.html#section-5.1.1>)
+fn validate_metadata_for_signing(metadata: Option<&StatementMetadata>) -> FederationResult<()> {
+    match metadata.and_then(StatementMetadata::federation_entity) {
+        Some(federation_entity) => federation_entity.validate(),
         None => Ok(()),
     }
 }
 
 /// Checks `iss` and `sub` of a statement this crate is about to sign: each Entity Identifier uses
-/// `https`, has a host and has no fragment. The check runs when signing only; statements fetched
-/// from other entities are not held to it.
+/// `https`, has a host and has no fragment. The check runs when signing; of a statement fetched
+/// from another entity, [`TrustChain::try_new`](crate::TrustChain::try_new) checks the scheme only.
 ///
 /// Reference: OpenID Federation 1.0 - Section 1.2 Terminology, Entity Identifier
 /// (<https://openid.net/specs/openid-federation-1_0.html#section-1.2>)
@@ -657,7 +658,7 @@ impl EntityConfiguration {
         }
     }
 
-    pub fn with_metadata(mut self, metadata: EntityMetadata) -> Self {
+    pub fn with_metadata(mut self, metadata: StatementMetadata) -> Self {
         self.metadata = Some(metadata);
         self
     }
@@ -851,10 +852,7 @@ impl EntityConfiguration {
     }
 
     fn require_superior_endpoints(&self, role: &str) -> FederationResult<()> {
-        let federation_entity = self
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.federation_entity.as_ref());
+        let federation_entity = self.metadata.as_ref().and_then(StatementMetadata::federation_entity);
         for (name, endpoint) in [
             (
                 "federation_fetch_endpoint",

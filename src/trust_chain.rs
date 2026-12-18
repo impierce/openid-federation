@@ -4,32 +4,69 @@
 //! - **Push method**: Validates a pre-compiled trust chain (provided inline)
 //! - **Pull method**: Dynamically resolves a trust chain via `FederationClient::discover_trust_chain`
 
+use crate::metadata::entity_type_identifier;
+use crate::policy::apply_metadata_policy_to_json;
+use crate::utils::require_https;
 use crate::{
-    extract_claims_unverified, EntityConfiguration, EntityId, FederationError, FederationResult, JwtArtifactType,
-    JwtProcessor, SubordinateStatement,
+    extract_claims_unverified, resolve_metadata_policy, EntityConfiguration, EntityId, EntityMetadata,
+    FederationEntityMetadata, FederationError, FederationResult, JwtArtifactType, JwtClaims, JwtProcessor,
+    StatementMetadata, SubordinateStatement,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
-/// Trust Chain as defined in the OpenID Federation specification.
+/// Trust Chain as defined in the OpenID Federation specification: statements whose signatures,
+/// links and rules [`try_new`](Self::try_new) checked, and the Resolved Metadata of the subject.
 ///
-/// Reference: OpenID Federation 1.0 - Section 4 Trust Chains  
+/// Only [`try_new`](Self::try_new) makes one, so its [`metadata`](Self::metadata) is always the
+/// result of a successful resolution and may be used.
+///
+/// Reference: OpenID Federation 1.0 - Section 4 Trust Chains
 /// <https://openid.net/specs/openid-federation-1_0.html#name-trust-chains>
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TrustChain {
-    /// Array of Entity Configurations and Subordinate Statements that form the trust chain
-    /// The first element is the leaf entity's Entity Configuration
-    /// The last element is the Trust Anchor's Entity Configuration
-    /// Everything in between are Subordinate Statements that link the leaf to the trust anchor via intermediary entities.
-    pub chain: Vec<String>, // JWT strings
-    /// Metadata obtained from the trust chain resolution
+    /// The statements as JWTs: first the subject's Entity Configuration, then the Subordinate
+    /// Statements from the subject's Immediate Superior up, last the Trust Anchor's Entity
+    /// Configuration.
+    pub(crate) chain: Vec<String>,
+    /// The subject's Resolved Metadata (Section 6.1.4).
+    pub(crate) metadata: EntityMetadata,
+    /// The subject's Trust Marks that verified under the chain's Trust Anchor.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<crate::EntityMetadata>,
-    /// The leaf's Trust Marks that verified under the chain's Trust Anchor, filled by
+    pub(crate) trust_marks: Option<Vec<crate::TrustMark>>,
+}
+
+impl TrustChain {
+    /// The statements as JWTs: first the subject's Entity Configuration, then the Subordinate
+    /// Statements from the subject's Immediate Superior up, last the Trust Anchor's Entity
+    /// Configuration.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 4 Trust Chain
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-4>
+    pub fn chain(&self) -> &[String] {
+        &self.chain
+    }
+
+    /// The subject's Resolved Metadata: its Entity Configuration's metadata with its Immediate
+    /// Superior's `metadata`, the chain's `allowed_entity_types` constraints and the chain's
+    /// merged metadata policy applied (Section 6.1.4).
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 6.1.4 Resolving the Metadata Policy
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-6.1.4>
+    pub fn metadata(&self) -> &EntityMetadata {
+        &self.metadata
+    }
+
+    /// The subject's Trust Marks that verified under the chain's Trust Anchor, filled by
     /// [`FederationClient::verify_chain_trust_marks`](crate::FederationClient::verify_chain_trust_marks).
     /// `None` until then, since discovery does not verify Trust Marks by itself.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trust_marks: Option<Vec<crate::TrustMark>>,
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 7 Trust Marks
+    /// <https://openid.net/specs/openid-federation-1_0.html#section-7>
+    pub fn trust_marks(&self) -> Option<&[crate::TrustMark]> {
+        self.trust_marks.as_deref()
+    }
 }
 
 impl TrustChain {
@@ -137,9 +174,27 @@ impl TrustChain {
     /// claim a statement lists in `crit` must be one of `understood_claims`, the extension claims
     /// the caller understands and processes (Section 13.4); pass `&[]` when it understands none.
     ///
+    /// Every `iss` and `sub`, and every federation endpoint in a statement's `metadata`, must use
+    /// `https`, before any metadata policy applies: a policy cannot make an `http` endpoint
+    /// acceptable. No location in the subject's Resolved Metadata may use `http` either, such as
+    /// an RP's `redirect_uris` (see [`apply_metadata_policy`](crate::apply_metadata_policy)).
+    /// Only a [`FederationClient`](crate::FederationClient) built with
+    /// [`allow_insecure_http`](crate::FederationClient::allow_insecure_http) builds chains that
+    /// use `http`.
+    ///
     /// Reference: OpenID Federation 1.0 - Section 10.2 Validating a Trust Chain
     /// <https://openid.net/specs/openid-federation-1_0.html#name-validating-a-trust-chain>
     pub fn try_new(trust_chain: Vec<String>, understood_claims: &[&str]) -> FederationResult<Self> {
+        Self::verify(trust_chain, understood_claims, false)
+    }
+
+    /// [`try_new`](Self::try_new), accepting `http` as well where it requires `https` when
+    /// `allow_insecure_http` is set.
+    pub(crate) fn verify(
+        trust_chain: Vec<String>,
+        understood_claims: &[&str],
+        allow_insecure_http: bool,
+    ) -> FederationResult<Self> {
         let chain_len = trust_chain.len();
 
         if chain_len < 2 {
@@ -156,10 +211,13 @@ impl TrustChain {
                 .map_err(|err| {
                     FederationError::TrustChainValidation(format!("Invalid trust anchor entity configuration: {}", err))
                 })?;
+        require_https_statement(&anchor.claims, anchor.metadata.as_ref(), allow_insecure_http)?;
 
         // The entity whose keys are currently authenticated, and those keys.
         let mut endorsed_entity = anchor.claims.sub.clone();
         let mut endorsed_keys = anchor.jwks.clone();
+        // The Subordinate Statements in Trust Anchor to subject order, for resolving the metadata.
+        let mut statements: Vec<SubordinateStatement> = Vec::with_capacity(chain_len - 2);
 
         // Step 2: walk the Subordinate Statements from the anchor towards the leaf. Each one must be
         // issued by `endorsed_entity` and signed with `endorsed_keys`; it then endorses its subject.
@@ -181,9 +239,11 @@ impl TrustChain {
                 understood_claims,
             )
             .map_err(|err| FederationError::TrustChainValidation(format!("Invalid subordinate statement: {}", err)))?;
+            require_https_statement(&statement.claims, statement.metadata.as_ref(), allow_insecure_http)?;
 
-            endorsed_entity = statement.claims.sub;
-            endorsed_keys = statement.jwks;
+            endorsed_entity = statement.claims.sub.clone();
+            endorsed_keys = statement.jwks.clone();
+            statements.push(statement);
         }
 
         // Step 3: the leaf's Entity Configuration must be about the entity endorsed by the lowest
@@ -199,9 +259,11 @@ impl TrustChain {
         }
 
         // Self-signed with its own keys, and identity-consistent.
-        EntityConfiguration::from_verified_jwt(leaf_jwt, &endorsed_entity, understood_claims).map_err(|err| {
-            FederationError::TrustChainValidation(format!("Invalid leaf entity configuration: {}", err))
-        })?;
+        let leaf =
+            EntityConfiguration::from_verified_jwt(leaf_jwt, &endorsed_entity, understood_claims).map_err(|err| {
+                FederationError::TrustChainValidation(format!("Invalid leaf entity configuration: {}", err))
+            })?;
+        require_https_statement(&leaf.claims, leaf.metadata.as_ref(), allow_insecure_http)?;
 
         // Signed with a key endorsed by its superior, so key substitution by the leaf is rejected.
         JwtProcessor::new()
@@ -213,9 +275,18 @@ impl TrustChain {
                 ))
             })?;
 
+        // Resolving the subject's metadata is part of validation: a chain whose metadata does not
+        // resolve is invalid (Sections 6.1.1 and 10.2).
+        let metadata = resolve_subject_metadata(&leaf, &statements, allow_insecure_http).map_err(|err| {
+            FederationError::TrustChainValidation(format!(
+                "The metadata of {} does not resolve: {}",
+                endorsed_entity, err
+            ))
+        })?;
+
         Ok(Self {
             chain: trust_chain,
-            metadata: None,
+            metadata,
             trust_marks: None,
         })
     }
@@ -243,6 +314,73 @@ impl TrustChain {
         let config: EntityConfiguration = extract_claims_unverified(jwt)?;
         Ok((config.claims.iss.clone(), config))
     }
+}
+
+/// Resolves the metadata of a Trust Chain's subject from its Entity Configuration and the
+/// chain's Subordinate Statements, in Trust Anchor to subject order (Section 6.1.4):
+///
+/// 1. The `metadata` of the Immediate Superior's Subordinate Statement overrides the subject's
+///    parameters of the same name, only for Entity Types the subject declares (Section 3.1.1).
+/// 2. Every `allowed_entity_types` constraint in the chain removes the Entity Types it does not
+///    list; `federation_entity` stays (Section 6.2.3).
+/// 3. The chain's metadata policies are merged and applied (Sections 6.1.4.1 and 6.1.4.2).
+///
+/// The metadata may be incomplete until the last step: a Superior's metadata or policy may
+/// supply what the subject's Entity Configuration leaves out. The result must be complete.
+fn resolve_subject_metadata(
+    subject: &EntityConfiguration,
+    statements: &[SubordinateStatement],
+    allow_insecure_http: bool,
+) -> FederationResult<EntityMetadata> {
+    let mut metadata: Map<String, Value> = subject
+        .metadata
+        .as_ref()
+        .map(StatementMetadata::to_json)
+        .unwrap_or_default();
+
+    if let Some(stated) = statements.last().and_then(|superior| superior.metadata.as_ref()) {
+        for (entity_type, parameters) in stated.to_json() {
+            if let (Some(Value::Object(declared)), Value::Object(parameters)) =
+                (metadata.get_mut(&entity_type), parameters)
+            {
+                declared.extend(parameters);
+            }
+        }
+    }
+
+    for allowed in statements
+        .iter()
+        .filter_map(|statement| statement.constraints.as_ref()?.allowed_entity_types.as_ref())
+    {
+        let allowed: Vec<String> = allowed.iter().map(entity_type_identifier).collect();
+        metadata.retain(|entity_type, _| entity_type == "federation_entity" || allowed.contains(entity_type));
+    }
+
+    let policy = resolve_metadata_policy(statements)?.unwrap_or_default();
+    apply_metadata_policy_to_json(metadata, &policy, allow_insecure_http)
+}
+
+/// Refuses a statement whose `iss`, `sub` or a federation endpoint in its `metadata` does not use
+/// `https`, or with `allow_insecure_http` not `http` either.
+///
+/// Reference: OpenID Federation 1.0 - Section 1.2 Terminology (Entity Identifier) and Section
+/// 5.1.1 Federation Entity (<https://openid.net/specs/openid-federation-1_0.html#section-5.1.1>)
+fn require_https_statement(
+    claims: &JwtClaims,
+    metadata: Option<&StatementMetadata>,
+    allow_insecure_http: bool,
+) -> FederationResult<()> {
+    let entity_ids = [("iss", claims.iss.as_url()), ("sub", claims.sub.as_url())];
+    let endpoints = metadata
+        .and_then(StatementMetadata::federation_entity)
+        .map(FederationEntityMetadata::endpoints)
+        .unwrap_or_default();
+    for (name, url) in entity_ids.into_iter().chain(endpoints) {
+        require_https(url, allow_insecure_http).map_err(|err| {
+            FederationError::TrustChainValidation(format!("{name} of the statement about {}: {err}", claims.sub))
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -337,7 +475,7 @@ mod tests {
         }
 
         if let Some(endpoint) = fetch_endpoint {
-            config.metadata = Some(build_federation_metadata(endpoint));
+            config.metadata = Some(build_federation_metadata(endpoint).try_into().unwrap());
         }
 
         config
@@ -423,16 +561,11 @@ mod tests {
         let intermediate_two_url = EntityId::parse(&format!("http://{}", intermediate_two_server.address())).unwrap();
         let trust_anchor_url = EntityId::parse(&format!("http://{}", trust_anchor_server.address())).unwrap();
 
-        let leaf_fetch_endpoint = build_fetch_endpoint(&leaf_url);
         let intermediate_one_fetch_endpoint = build_fetch_endpoint(&intermediate_one_url);
         let intermediate_two_fetch_endpoint = build_fetch_endpoint(&intermediate_two_url);
         let trust_anchor_fetch_endpoint = build_fetch_endpoint(&trust_anchor_url);
 
-        let leaf_config = build_entity_configuration(
-            &leaf_url,
-            Some(vec![intermediate_one_url.clone()]),
-            Some(leaf_fetch_endpoint),
-        );
+        let leaf_config = build_entity_configuration(&leaf_url, Some(vec![intermediate_one_url.clone()]), None);
         let intermediate_one_config = build_entity_configuration(
             &intermediate_one_url,
             Some(vec![intermediate_two_url.clone()]),
@@ -481,7 +614,7 @@ mod tests {
         )
         .await;
 
-        let fed_client = FederationClient::new();
+        let fed_client = FederationClient::new().allow_insecure_http();
 
         let validated_trustchain = fed_client
             .discover_trust_chain(&leaf_url, Some(&[trust_anchor_url]))
@@ -526,11 +659,7 @@ mod tests {
         let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
         let trust_anchor_url = EntityId::parse(&format!("http://{}", trust_anchor_server.address())).unwrap();
 
-        let leaf_config = build_entity_configuration(
-            &leaf_url,
-            Some(vec![trust_anchor_url.clone()]),
-            Some(build_fetch_endpoint(&leaf_url)),
-        );
+        let leaf_config = build_entity_configuration(&leaf_url, Some(vec![trust_anchor_url.clone()]), None);
         let trust_anchor_config =
             build_entity_configuration(&trust_anchor_url, None, Some(build_fetch_endpoint(&trust_anchor_url)));
 
@@ -543,7 +672,7 @@ mod tests {
         )
         .await;
 
-        let fed_client = FederationClient::new();
+        let fed_client = FederationClient::new().allow_insecure_http();
 
         let validated_trustchain = fed_client
             .discover_trust_chain(&leaf_url, Some(&[trust_anchor_url]))
@@ -588,11 +717,7 @@ mod tests {
         let intermediate_url = EntityId::parse(&format!("http://{}", intermediate_server.address())).unwrap();
         let trust_anchor_url = EntityId::parse(&format!("http://{}", trust_anchor_server.address())).unwrap();
 
-        let leaf_config = build_entity_configuration(
-            &leaf_url,
-            Some(vec![intermediate_url.clone()]),
-            Some(build_fetch_endpoint(&leaf_url)),
-        );
+        let leaf_config = build_entity_configuration(&leaf_url, Some(vec![intermediate_url.clone()]), None);
         let intermediate_config = build_entity_configuration(
             &intermediate_url,
             Some(vec![trust_anchor_url.clone()]),
@@ -620,7 +745,7 @@ mod tests {
         )
         .await;
 
-        let fed_client = FederationClient::new();
+        let fed_client = FederationClient::new().allow_insecure_http();
 
         let err = fed_client
             .discover_trust_chain(&leaf_url, Some(&[trust_anchor_url]))
@@ -700,7 +825,7 @@ mod tests {
         );
         config.authority_hints = authority_hints;
         if let Some(endpoint) = fetch_endpoint {
-            config.metadata = Some(build_federation_metadata(endpoint));
+            config.metadata = Some(build_federation_metadata(endpoint).try_into().unwrap());
         }
         config
     }
@@ -951,7 +1076,7 @@ mod tests {
         )
         .await;
 
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
 
         let err = client
             .discover_all_trust_chains(&leaf_url)
@@ -1007,7 +1132,7 @@ mod tests {
         )
         .await;
 
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
 
         let err = client
             .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor_url)))
@@ -1057,7 +1182,7 @@ mod tests {
         )
         .await;
 
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
 
         let err = client
             .discover_trust_chain(&leaf_url, Some(&[anchor_url]))
@@ -1133,7 +1258,7 @@ mod tests {
         )
         .await;
 
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
 
         let chains = client
             .discover_all_trust_chains(&leaf_url)
@@ -1250,7 +1375,7 @@ mod tests {
         )
         .await;
 
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
 
         let discovery = client
             .discover_all_trust_chains_with_failures(&leaf_url)
@@ -1351,6 +1476,7 @@ mod tests {
         let url_of = |server: &MockServer| EntityId::parse(&format!("http://{}", server.address())).unwrap();
 
         let discovery = FederationClient::new()
+            .allow_insecure_http()
             .discover_all_trust_chains_with_failures(&url_of(&leaf_server))
             .await
             .expect("the leaf itself is resolvable");
@@ -1370,6 +1496,7 @@ mod tests {
         let url_of = |server: &MockServer| EntityId::parse(&format!("http://{}", server.address())).unwrap();
 
         let discovery = FederationClient::new()
+            .allow_insecure_http()
             .discover_all_trust_chains_with_failures(&url_of(&leaf_server))
             .await
             .expect("the leaf itself is resolvable");
@@ -1395,7 +1522,7 @@ mod tests {
         );
         mock_entity_configuration(&leaf_server, sign_with(&leaf_config, LEAF_SECRET, "leaf-key")).await;
 
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
 
         let discovery = client
             .discover_all_trust_chains_with_failures(&leaf_url)
@@ -1417,6 +1544,7 @@ mod tests {
         let unreachable_url = EntityId::parse(&format!("http://{}", unreachable_server.address())).unwrap();
 
         FederationClient::new()
+            .allow_insecure_http()
             .discover_all_trust_chains_with_failures(&unreachable_url)
             .await
             .expect_err("the start entity must be resolvable");
@@ -1447,7 +1575,7 @@ mod tests {
         )
         .await;
 
-        let client = FederationClient::new();
+        let client = FederationClient::new().allow_insecure_http();
 
         let discovery = client
             .discover_all_trust_chains_with_failures(&with_slash(&leaf_id))
@@ -1462,5 +1590,452 @@ mod tests {
             .discover_trust_chain(&with_slash(&leaf_id), Some(&[with_slash(&superior_id)]))
             .await
             .expect("anchored discovery asks about the published identifier too");
+    }
+
+    /// An RP's metadata, with `client_name` "B".
+    fn relying_party_metadata(entity_id: &EntityId, client_name: &str) -> StatementMetadata {
+        serde_json::from_value(serde_json::json!({
+            "openid_relying_party": {
+                "redirect_uris": [format!("{}/callback", entity_id.as_url())],
+                "client_name": client_name
+            }
+        }))
+        .unwrap()
+    }
+
+    /// A leaf under two Superiors that both name `anchor`; the first Superior's policy refuses the
+    /// leaf's `client_name`. The second serves its statement about the leaf only if
+    /// `second_serves_statement`. Returns the servers, which must outlive the discovery.
+    async fn leaf_under_two_superiors(
+        second_serves_statement: bool,
+        client_name: &str,
+    ) -> (Vec<MockServer>, EntityId, EntityId, EntityId, EntityId) {
+        let servers = vec![
+            MockServer::start().await,
+            MockServer::start().await,
+            MockServer::start().await,
+            MockServer::start().await,
+        ];
+        let ids: Vec<EntityId> = servers
+            .iter()
+            .map(|server| EntityId::parse(&format!("http://{}", server.address())).unwrap())
+            .collect();
+        let (leaf_url, refusing_url, accepting_url, anchor_url) =
+            (ids[0].clone(), ids[1].clone(), ids[2].clone(), ids[3].clone());
+
+        let mut leaf_config =
+            build_entity_configuration(&leaf_url, Some(vec![refusing_url.clone(), accepting_url.clone()]), None);
+        leaf_config.metadata = Some(relying_party_metadata(&leaf_url, client_name));
+        mock_entity_configuration(&servers[0], encode_entity_configuration(&leaf_config)).await;
+
+        for (server, intermediate) in [(&servers[1], &refusing_url), (&servers[2], &accepting_url)] {
+            let config = build_entity_configuration(
+                intermediate,
+                Some(vec![anchor_url.clone()]),
+                Some(build_fetch_endpoint(intermediate)),
+            );
+            mock_entity_configuration(server, encode_entity_configuration(&config)).await;
+            mock_subordinate_statement(
+                &servers[3],
+                intermediate,
+                encode_entity_statement(&build_subordinate_statement(&anchor_url, intermediate)),
+            )
+            .await;
+        }
+
+        let mut refusing_statement = build_subordinate_statement(&refusing_url, &leaf_url);
+        refusing_statement.metadata_policy = Some(
+            serde_json::from_value(serde_json::json!({
+                "openid_relying_party": { "client_name": { "one_of": ["A"] } }
+            }))
+            .unwrap(),
+        );
+        mock_subordinate_statement(&servers[1], &leaf_url, encode_entity_statement(&refusing_statement)).await;
+        if second_serves_statement {
+            mock_subordinate_statement(
+                &servers[2],
+                &leaf_url,
+                encode_entity_statement(&build_subordinate_statement(&accepting_url, &leaf_url)),
+            )
+            .await;
+        }
+
+        let anchor_config = build_entity_configuration(&anchor_url, None, Some(build_fetch_endpoint(&anchor_url)));
+        mock_entity_configuration(&servers[3], encode_entity_configuration(&anchor_config)).await;
+
+        (servers, leaf_url, refusing_url, accepting_url, anchor_url)
+    }
+
+    /// Section 10.2: a chain whose metadata does not resolve is invalid, so anchored discovery
+    /// tries the next authority hint, even when both paths end at the same Trust Anchor, whose
+    /// configuration it fetches once.
+    #[tokio::test]
+    async fn anchored_discovery_skips_a_chain_whose_metadata_does_not_resolve() {
+        let (servers, leaf_url, _, accepting_url, anchor_url) = leaf_under_two_superiors(true, "B").await;
+
+        let client = FederationClient::new().allow_insecure_http();
+        let trust_chain = client
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor_url)))
+            .await
+            .expect("the path through the second Superior resolves");
+
+        let superior = extract_claims_unverified::<SubordinateStatement>(&trust_chain.chain()[1]).unwrap();
+        assert_eq!(superior.claims.iss, accepting_url);
+        assert_eq!(
+            trust_chain
+                .metadata()
+                .openid_relying_party
+                .as_ref()
+                .unwrap()
+                .client_name
+                .as_deref(),
+            Some("B")
+        );
+        for server in &servers {
+            let configuration_fetches = server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|request| request.url.path() == "/.well-known/openid-federation")
+                .count();
+            assert_eq!(configuration_fetches, 1, "{}", server.uri());
+        }
+    }
+
+    /// When no path succeeds, the error names why each one failed, the chain that did not verify
+    /// as well as a later fetch failure.
+    #[tokio::test]
+    async fn anchored_discovery_reports_every_failed_path() {
+        let (_servers, leaf_url, refusing_url, accepting_url, anchor_url) = leaf_under_two_superiors(false, "B").await;
+
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor_url)))
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains(&format!("path through {refusing_url}")), "{message}");
+        assert!(message.contains("one_of"), "{message}");
+        assert!(
+            message.contains(&format!("subordinate statement from {accepting_url}")),
+            "{message}"
+        );
+    }
+
+    /// Paths that meet again at shared Superiors multiply. Discovery fetches every configuration
+    /// once and stops after a fixed number of tries, here through eight levels of two
+    /// Superiors each, which no path leaves towards a trusted anchor.
+    #[tokio::test]
+    async fn anchored_discovery_bounds_converging_paths() {
+        const LEVELS: usize = 8;
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let mut levels: Vec<Vec<(MockServer, EntityId)>> = Vec::new();
+        for _ in 0..LEVELS {
+            let mut level = Vec::new();
+            for _ in 0..2 {
+                let server = MockServer::start().await;
+                let id = EntityId::parse(&format!("http://{}", server.address())).unwrap();
+                level.push((server, id));
+            }
+            levels.push(level);
+        }
+
+        let hints = |level: usize| -> Option<Vec<EntityId>> {
+            levels
+                .get(level)
+                .map(|entities| entities.iter().map(|(_, id)| id.clone()).collect())
+        };
+        let leaf_config = build_entity_configuration(&leaf_url, hints(0), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+        for (level, entities) in levels.iter().enumerate() {
+            let subjects: Vec<EntityId> = if level == 0 {
+                vec![leaf_url.clone()]
+            } else {
+                hints(level - 1).unwrap()
+            };
+            for (server, id) in entities {
+                let config = build_entity_configuration(id, hints(level + 1), Some(build_fetch_endpoint(id)));
+                mock_entity_configuration(server, encode_entity_configuration(&config)).await;
+                for subject in &subjects {
+                    mock_subordinate_statement(
+                        server,
+                        subject,
+                        encode_entity_statement(&build_subordinate_statement(id, subject)),
+                    )
+                    .await;
+                }
+            }
+        }
+
+        let anchor = EntityId::parse("https://anchor.example.test").unwrap();
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor)))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("stopped after trying 256 superiors"),
+            "{error}"
+        );
+        for (server, _) in levels.iter().flatten() {
+            let requests = server.received_requests().await.unwrap();
+            let configuration_fetches = requests
+                .iter()
+                .filter(|request| request.url.path() == "/.well-known/openid-federation")
+                .count();
+            assert_eq!(configuration_fetches, 1, "{}", server.uri());
+            assert!(requests.len() <= 3, "{}: {} requests", server.uri(), requests.len());
+        }
+    }
+
+    /// An entity may list any number of authority hints. Discovery charges every Superior it tries
+    /// before fetching, also one that cannot be reached, and tries no further hint once the budget
+    /// is spent, while its error still names every hint it tried.
+    #[tokio::test]
+    async fn anchored_discovery_bounds_authority_hints() {
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let superiors_server = MockServer::start().await;
+        let hints: Vec<EntityId> = (0..300)
+            .map(|index| EntityId::parse(&format!("http://{}/s{index}", superiors_server.address())).unwrap())
+            .collect();
+        let leaf_config = build_entity_configuration(&leaf_url, Some(hints.clone()), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+
+        let anchor = EntityId::parse("https://anchor.example.test").unwrap();
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor)))
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("stopped after trying 256 superiors"), "{message}");
+        assert!(
+            message.contains(&format!("superior {} configuration", hints[0])),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("superior {} configuration", hints[255])),
+            "{message}"
+        );
+        assert!(
+            !message.contains(&format!("superior {} configuration", hints[256])),
+            "{message}"
+        );
+        assert_eq!(superiors_server.received_requests().await.unwrap().len(), 256);
+    }
+
+    /// A failure may quote a fetched document, here the leaf's `client_name` in the policy error.
+    /// The error keeps a bounded part of every failure, so a large value cannot multiply into a
+    /// large error.
+    #[tokio::test]
+    async fn anchored_discovery_bounds_each_failure() {
+        let client_name = "B".repeat(100_000);
+        let (_servers, leaf_url, refusing_url, accepting_url, anchor_url) =
+            leaf_under_two_superiors(false, &client_name).await;
+
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor_url)))
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.len() < 4096, "{} bytes", message.len());
+        assert!(message.contains(&format!("path through {refusing_url}")), "{message}");
+        assert!(message.contains(" … "), "{message}");
+        assert!(message.contains("is not one of"), "{message}");
+        assert!(
+            message.contains(&format!("subordinate statement from {accepting_url}")),
+            "{message}"
+        );
+    }
+
+    /// An entity may list a Superior more than once. Discovery tries it once, so its failure is
+    /// not repeated in the error, nor a chain through it verified again.
+    #[tokio::test]
+    async fn anchored_discovery_tries_a_repeated_authority_hint_once() {
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let superior_server = MockServer::start().await;
+        let superior = EntityId::parse(&format!("http://{}", superior_server.address())).unwrap();
+        let leaf_config = build_entity_configuration(&leaf_url, Some(vec![superior.clone(); 3]), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+
+        let anchor = EntityId::parse("https://anchor.example.test").unwrap();
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor)))
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert_eq!(
+            message.matches(&format!("superior {superior} configuration")).count(),
+            1,
+            "{message}"
+        );
+        assert_eq!(superior_server.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// Discovery recurses once per Superior on a path, so a path may have at most 32 Superiors
+    /// above the leaf; here a path of 40 Intermediate Entities that never meets a trusted anchor.
+    #[tokio::test]
+    async fn anchored_discovery_bounds_path_length() {
+        const SUPERIORS: usize = 40;
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let mut spine: Vec<(MockServer, EntityId)> = Vec::new();
+        for _ in 0..SUPERIORS {
+            let server = MockServer::start().await;
+            let id = EntityId::parse(&format!("http://{}", server.address())).unwrap();
+            spine.push((server, id));
+        }
+
+        let leaf_config = build_entity_configuration(&leaf_url, Some(vec![spine[0].1.clone()]), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+        for (index, (server, id)) in spine.iter().enumerate() {
+            let hints = spine.get(index + 1).map(|(_, superior)| vec![superior.clone()]);
+            let config = build_entity_configuration(id, hints, Some(build_fetch_endpoint(id)));
+            mock_entity_configuration(server, encode_entity_configuration(&config)).await;
+            let subject = if index == 0 { &leaf_url } else { &spine[index - 1].1 };
+            mock_subordinate_statement(
+                server,
+                subject,
+                encode_entity_statement(&build_subordinate_statement(id, subject)),
+            )
+            .await;
+        }
+
+        let anchor = EntityId::parse("https://anchor.example.test").unwrap();
+        let error = FederationClient::new()
+            .allow_insecure_http()
+            .discover_trust_chain(&leaf_url, Some(std::slice::from_ref(&anchor)))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("stopped at a path of 32 superiors"),
+            "{error}"
+        );
+        assert!(!spine[31].0.received_requests().await.unwrap().is_empty());
+        assert!(spine[32].0.received_requests().await.unwrap().is_empty());
+    }
+
+    /// The client refuses to fetch an `http` URL unless told otherwise, before any request.
+    #[tokio::test]
+    async fn client_refuses_http_unless_allowed() {
+        let server = MockServer::start().await;
+        let entity_id = EntityId::parse(&format!("http://{}", server.address())).unwrap();
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let error = FederationClient::new()
+            .fetch_entity_configuration(&entity_id)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, FederationError::Configuration(_)), "{error:?}");
+        assert!(error.to_string().contains("only https is allowed"), "{error}");
+    }
+
+    /// A leaf, an anchor and the anchor's statement about the leaf, signed without the checks
+    /// signing applies, so they may use `http`.
+    fn unchecked_chain(
+        leaf: &EntityConfiguration,
+        statement: &SubordinateStatement,
+        anchor: &EntityConfiguration,
+    ) -> Vec<String> {
+        vec![
+            encode_entity_configuration(leaf),
+            encode_entity_statement(statement),
+            encode_entity_configuration(anchor),
+        ]
+    }
+
+    /// Section 1.2: Entity Identifiers use `https`; a chain with an `http` one is refused unless
+    /// `http` is allowed.
+    #[test]
+    fn try_new_refuses_http_entity_identifiers() {
+        let leaf_url = EntityId::parse("http://leaf.example.test").unwrap();
+        let anchor_url = EntityId::parse("https://anchor.example.test").unwrap();
+        let chain = unchecked_chain(
+            &build_entity_configuration(&leaf_url, Some(vec![anchor_url.clone()]), None),
+            &build_subordinate_statement(&anchor_url, &leaf_url),
+            &build_entity_configuration(&anchor_url, None, None),
+        );
+
+        let error = TrustChain::try_new(chain.clone(), &[]).unwrap_err();
+        assert!(matches!(error, FederationError::TrustChainValidation(_)), "{error:?}");
+        assert!(error.to_string().contains("only https is allowed"), "{error}");
+        TrustChain::verify(chain, &[], true).expect("http is allowed");
+    }
+
+    /// Section 5.1.1: federation endpoints use `https`. A leaf's `http` endpoint is refused even
+    /// when a Superior's policy replaces it, as are `http` endpoints in a Superior's statement and
+    /// in the Trust Anchor's configuration.
+    #[test]
+    fn try_new_refuses_http_federation_endpoints_before_any_policy() {
+        let leaf_url = EntityId::parse("https://leaf.example.test").unwrap();
+        let anchor_url = EntityId::parse("https://anchor.example.test").unwrap();
+        let http_endpoint = Url::parse("http://leaf.example.test/fetch").unwrap();
+        let https_endpoint = Url::parse("https://leaf.example.test/fetch").unwrap();
+
+        let mut replacing = build_subordinate_statement(&anchor_url, &leaf_url);
+        replacing.metadata_policy = Some(
+            serde_json::from_value(serde_json::json!({
+                "federation_entity": { "federation_fetch_endpoint": { "value": https_endpoint.as_str() } }
+            }))
+            .unwrap(),
+        );
+        let mut stating = build_subordinate_statement(&anchor_url, &leaf_url);
+        stating.metadata = Some(build_federation_metadata(http_endpoint.clone()).try_into().unwrap());
+
+        let leaf_with = |endpoint: &Url| {
+            build_entity_configuration(&leaf_url, Some(vec![anchor_url.clone()]), Some(endpoint.clone()))
+        };
+        let anchor_with = |endpoint: Option<&Url>| build_entity_configuration(&anchor_url, None, endpoint.cloned());
+
+        for (case, chain) in [
+            (
+                "leaf, replaced by policy",
+                unchecked_chain(&leaf_with(&http_endpoint), &replacing, &anchor_with(None)),
+            ),
+            (
+                "superior's metadata",
+                unchecked_chain(&leaf_with(&https_endpoint), &stating, &anchor_with(None)),
+            ),
+            (
+                "trust anchor",
+                unchecked_chain(
+                    &leaf_with(&https_endpoint),
+                    &build_subordinate_statement(&anchor_url, &leaf_url),
+                    &anchor_with(Some(&http_endpoint)),
+                ),
+            ),
+        ] {
+            let error = TrustChain::try_new(chain.clone(), &[]).unwrap_err();
+            assert!(
+                matches!(error, FederationError::TrustChainValidation(_)),
+                "{case}: {error:?}"
+            );
+            assert!(
+                error.to_string().contains("federation_fetch_endpoint"),
+                "{case}: {error}"
+            );
+            TrustChain::verify(chain, &[], true).unwrap_or_else(|error| panic!("{case}: {error}"));
+        }
+
+        // The same chain with an `https` endpoint passes.
+        TrustChain::try_new(
+            unchecked_chain(
+                &leaf_with(&https_endpoint),
+                &replacing,
+                &anchor_with(Some(&https_endpoint)),
+            ),
+            &[],
+        )
+        .unwrap();
     }
 }

@@ -17,7 +17,7 @@
 - Untrusted input is authenticated before it is typed. A JWT becomes an `EntityConfiguration`, a `SubordinateStatement` or a `TrustChain` only through `from_verified_jwt` and `TrustChain::try_new`, which bind the statement to the entity it was fetched for and verify its signature with keys that are already authenticated: a Trust Anchor's Entity Configuration with its own `jwks`, a Subordinate Statement with the keys authenticated for its issuer, and a leaf's Entity Configuration with the keys its superior endorses (ADR 0001). `extract_claims_unverified` is for inspection and is never a source of trust.
 - Syntactic validation and trust evaluation are separate steps, as the specification separates them (ADR 0002). `validate` checks shape and internal consistency; whether an issuer is trusted is decided by the trust chain and the caller's Trust Anchors.
 - Time claims are NumericDates, read and checked by this crate, not by `jsonwebtoken` (ADR 0003).
-- Discovery is best-effort and explicit about failures. Anchored discovery fails fast with a branch-specific error; all-chains discovery records every skipped branch in `TrustChainDiscovery`. Never drop an error silently.
+- Discovery is best-effort and explicit about failures. Anchored discovery tries every path until one chain verifies and otherwise names why each failed; all-chains discovery records every skipped branch in `TrustChainDiscovery`. Never drop an error silently.
 - No git or path dependencies; `cargo publish --dry-run` must pass on every pull request.
 - `unsafe_code = "forbid"`, clippy clean under `-D warnings`, `cargo doc` clean under `-D warnings`, and the MSRV in `rust-version` of `Cargo.toml` compiles.
 

@@ -365,7 +365,11 @@ async fn list_entities_reads_the_response() {
     let mut list_endpoint = Url::parse(&format!("{}/list", server.uri())).unwrap();
     list_endpoint.set_query(Some("entity_type=openid_relying_party"));
 
-    let entities = FederationClient::new().list_entities(&list_endpoint).await.unwrap();
+    let entities = FederationClient::new()
+        .allow_insecure_http()
+        .list_entities(&list_endpoint)
+        .await
+        .unwrap();
 
     let spelled: Vec<&str> = entities.iter().map(EntityId::as_str).collect();
     assert_eq!(spelled, ["https://both.example.org/", "https://rp.example.org/app"]);
