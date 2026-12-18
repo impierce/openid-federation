@@ -1771,15 +1771,21 @@ mod tests {
 
     /// No entity of the converging federation was asked for its configuration more than once or
     /// got more than three requests: its configuration and a Subordinate Statement about each
-    /// subject. An entity the budget kept discovery from got none.
-    async fn assert_fetched_once(levels: &[Vec<(MockServer, EntityId)>]) {
+    /// subject. Every entity was asked once if `every_entity_reached`; otherwise an entity the
+    /// budget kept discovery from got none.
+    async fn assert_fetched_once(levels: &[Vec<(MockServer, EntityId)>], every_entity_reached: bool) {
         for (server, _) in levels.iter().flatten() {
             let requests = server.received_requests().await.unwrap();
             let configuration_fetches = requests
                 .iter()
                 .filter(|request| request.url.path() == "/.well-known/openid-federation")
                 .count();
-            assert!(configuration_fetches <= 1, "{}: {configuration_fetches}", server.uri());
+            let expected = if every_entity_reached { 1..=1 } else { 0..=1 };
+            assert!(
+                expected.contains(&configuration_fetches),
+                "{}: {configuration_fetches}",
+                server.uri()
+            );
             assert!(requests.len() <= 3, "{}: {} requests", server.uri(), requests.len());
         }
     }
@@ -1801,7 +1807,7 @@ mod tests {
             error.to_string().contains("stopped after trying 256 superiors"),
             "{error}"
         );
-        assert_fetched_once(&levels).await;
+        assert_fetched_once(&levels, true).await;
     }
 
     /// All-chains discovery ends a chain at every Superior, so converging paths multiply its
@@ -1826,7 +1832,7 @@ mod tests {
             .collect();
         assert_eq!(budget_failures.len(), 1, "{:?}", discovery.failures);
         assert_eq!(discovery.chains.len() + discovery.failures.len() - 1, 256);
-        assert_fetched_once(&levels).await;
+        assert_fetched_once(&levels, false).await;
     }
 
     /// An entity may list any number of authority hints. Discovery charges every Superior it tries
@@ -2081,6 +2087,94 @@ mod tests {
             );
         }
         assert_eq!(discovery.failures[0].entity_id, refusing_url);
+    }
+
+    /// A Superior's error response is recorded with a bounded part of its description, still as
+    /// the endpoint's error: the body of an error response may be large.
+    #[tokio::test]
+    async fn all_chains_discovery_bounds_a_superior_error_response() {
+        let leaf_server = MockServer::start().await;
+        let leaf_url = EntityId::parse(&format!("http://{}", leaf_server.address())).unwrap();
+        let superior_server = MockServer::start().await;
+        let superior = EntityId::parse(&format!("http://{}", superior_server.address())).unwrap();
+        let leaf_config = build_entity_configuration(&leaf_url, Some(vec![superior.clone()]), None);
+        mock_entity_configuration(&leaf_server, encode_entity_configuration(&leaf_config)).await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-federation"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "error": "server_error",
+                "error_description": "X".repeat(60_000)
+            })))
+            .mount(&superior_server)
+            .await;
+
+        let discovery = FederationClient::new()
+            .allow_insecure_http()
+            .discover_all_trust_chains_with_failures(&leaf_url)
+            .await
+            .unwrap();
+        assert_eq!(discovery.failures.len(), 1, "{:?}", discovery.failures);
+        let failure = &discovery.failures[0];
+        assert_eq!(failure.entity_id, superior);
+        let message = failure.error.to_string();
+        assert!(message.len() < 1200, "{} bytes", message.len());
+        assert!(message.contains(" … "), "{message}");
+        assert!(
+            matches!(failure.error, FederationError::Endpoint(_)),
+            "{:?}",
+            failure.error
+        );
+    }
+
+    /// A Superior reached on two paths that fails is recorded with the same kind of error on
+    /// both, though the second lookup is answered from the discovery's cache.
+    #[tokio::test]
+    async fn all_chains_discovery_reports_a_cached_failure_as_the_same_kind() {
+        let servers = [
+            MockServer::start().await,
+            MockServer::start().await,
+            MockServer::start().await,
+            MockServer::start().await,
+        ];
+        let ids: Vec<EntityId> = servers
+            .iter()
+            .map(|server| EntityId::parse(&format!("http://{}", server.address())).unwrap())
+            .collect();
+        let (leaf, first, second, unreachable) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+
+        let leaf_config = build_entity_configuration(leaf, Some(vec![first.clone(), second.clone()]), None);
+        mock_entity_configuration(&servers[0], encode_entity_configuration(&leaf_config)).await;
+        for (server, intermediate) in [(&servers[1], first), (&servers[2], second)] {
+            let config = build_entity_configuration(
+                intermediate,
+                Some(vec![unreachable.clone()]),
+                Some(build_fetch_endpoint(intermediate)),
+            );
+            mock_entity_configuration(server, encode_entity_configuration(&config)).await;
+            mock_subordinate_statement(
+                server,
+                leaf,
+                encode_entity_statement(&build_subordinate_statement(intermediate, leaf)),
+            )
+            .await;
+        }
+
+        let discovery = FederationClient::new()
+            .allow_insecure_http()
+            .discover_all_trust_chains_with_failures(leaf)
+            .await
+            .unwrap();
+        assert_eq!(discovery.chains.len(), 2, "{:?}", discovery.failures);
+        assert_eq!(discovery.failures.len(), 2, "{:?}", discovery.failures);
+        for failure in &discovery.failures {
+            assert_eq!(&failure.entity_id, unreachable);
+            assert!(
+                matches!(&failure.error, FederationError::Endpoint(error) if error.status == 404),
+                "{:?}",
+                failure.error
+            );
+        }
+        assert_eq!(servers[3].received_requests().await.unwrap().len(), 1);
     }
 
     /// The client refuses to fetch an `http` URL unless told otherwise, before any request.

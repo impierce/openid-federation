@@ -236,7 +236,10 @@ pub struct TrustChainDiscoveryFailure {
     /// or subordinate statement could not be resolved, or the trust anchor of a chain that failed
     /// validation.
     pub entity_id: EntityId,
-    /// Why the branch was skipped.
+    /// Why the branch was skipped. Its message, or an error response's description, keeps the
+    /// first and last 512 bytes. A `Jwt`, `Serialization`, `Http`, `Signing` or `Store` error that
+    /// a later path meets in the discovery's cache is reported as
+    /// [`FederationError::EntityResolution`] with its message.
     pub error: FederationError,
 }
 
@@ -480,9 +483,10 @@ impl FederationClient {
     /// Branches that cannot be resolved or authenticated are skipped silently. Use
     /// [`FederationClient::discover_all_trust_chains_with_failures`] to learn which ones.
     ///
-    /// One call fetches and verifies each Entity Configuration and Subordinate Statement once, and
-    /// tries at most 256 Superiors, counting a Superior once on every path that tries it. Chains
-    /// beyond that budget are not found.
+    /// One call fetches each Entity Configuration and Subordinate Statement once, and tries at most
+    /// 256 Superiors, counting a Superior once on every path that tries it, and at most 32 on one
+    /// path. Chains beyond these limits are not found. Every chain found is verified in full, so a
+    /// statement on several chains is verified once for each.
     pub async fn discover_all_trust_chains(&self, start_entity_id: &EntityId) -> FederationResult<Vec<TrustChain>> {
         let discovery = self.discover_all_trust_chains_with_failures(start_entity_id).await?;
 
@@ -701,25 +705,27 @@ impl FederationClient {
     }
 
     /// [`resolve_entity_configuration`](Self::resolve_entity_configuration), once per entity in
-    /// one anchored discovery.
+    /// one discovery. A later lookup of a failed entity gets a copy of the error, see
+    /// [`cached_error`].
     async fn cached_entity_configuration(
         &self,
         entity_id: &EntityId,
         search: &mut DiscoverySearch<'_>,
     ) -> FederationResult<(String, EntityConfiguration)> {
         if let Some(cached) = search.configurations.get(entity_id) {
-            return cached.clone().map_err(FederationError::EntityResolution);
+            return copy_result(cached);
         }
         let result = self.resolve_entity_configuration(entity_id).await;
         search.configurations.insert(
             entity_id.clone(),
-            result.as_ref().map(Clone::clone).map_err(ToString::to_string),
+            result.as_ref().map(Clone::clone).map_err(cached_error),
         );
         result
     }
 
     /// [`resolve_subordinate_statement`](Self::resolve_subordinate_statement), once per Superior
-    /// and subject in one anchored discovery.
+    /// and subject in one discovery, with the errors of later lookups as in
+    /// [`cached_entity_configuration`](Self::cached_entity_configuration).
     async fn cached_subordinate_statement(
         &self,
         superior: &EntityId,
@@ -730,7 +736,7 @@ impl FederationClient {
     ) -> FederationResult<String> {
         let key = (superior.clone(), subject.clone());
         if let Some(cached) = search.statements.get(&key) {
-            return cached.clone().map_err(FederationError::EntityResolution);
+            return copy_result(cached);
         }
         let result = self
             .resolve_subordinate_statement(superior, superior_keys, federation_fetch_endpoint, subject)
@@ -738,7 +744,7 @@ impl FederationClient {
             .map(|(jwt, _)| jwt);
         search
             .statements
-            .insert(key, result.as_ref().map(Clone::clone).map_err(ToString::to_string));
+            .insert(key, result.as_ref().map(Clone::clone).map_err(cached_error));
         result
     }
 
@@ -1058,22 +1064,73 @@ fn bounded_failure(failure: String) -> String {
     format!("{} … {}", &failure[..head_end], &failure[tail_start..])
 }
 
-/// `error` with its message cut as [`bounded_failure`] cuts a failure, for the errors whose
-/// message may quote a fetched document.
-fn bounded_error(error: FederationError) -> FederationError {
+/// The kind and message of `error`, for the kinds whose message is all they carry.
+fn message_kind(error: &FederationError) -> Option<(ErrorKind, &str)> {
+    use FederationError as E;
+    let (kind, message): (ErrorKind, &String) = match error {
+        E::InvalidSubordinateStatement(message) => (E::InvalidSubordinateStatement, message),
+        E::TrustChainValidation(message) => (E::TrustChainValidation, message),
+        E::EntityResolution(message) => (E::EntityResolution, message),
+        E::MissingField(message) => (E::MissingField, message),
+        E::InvalidMetadata(message) => (E::InvalidMetadata, message),
+        E::InvalidTrustMark(message) => (E::InvalidTrustMark, message),
+        E::Configuration(message) => (E::Configuration, message),
+        E::InvalidJwtHeaderTyp(message) => (E::InvalidJwtHeaderTyp, message),
+        _ => return None,
+    };
+    Some((kind, message))
+}
+
+/// A kind of [`FederationError`] that holds only a message.
+type ErrorKind = fn(String) -> FederationError;
+
+/// A copy of a cached fetch result: [`copy_error`] for a failure.
+fn copy_result<T: Clone>(cached: &Result<T, FederationError>) -> FederationResult<T> {
+    match cached {
+        Ok(value) => Ok(value.clone()),
+        Err(error) => Err(copy_error(error)),
+    }
+}
+
+/// The copy of `error` the discovery cache keeps: [`copy_error`], [`bounded_error`].
+fn cached_error(error: &FederationError) -> FederationError {
+    bounded_error(copy_error(error))
+}
+
+/// A copy of `error`, of the same kind. `FederationError` cannot be cloned, since some kinds
+/// wrap errors of other crates; those become [`FederationError::EntityResolution`] with their
+/// message.
+fn copy_error(error: &FederationError) -> FederationError {
+    if let Some((kind, message)) = message_kind(error) {
+        return kind(message.to_owned());
+    }
     match error {
-        FederationError::InvalidSubordinateStatement(message) => {
-            FederationError::InvalidSubordinateStatement(bounded_failure(message))
+        FederationError::Url(error) => FederationError::Url(*error),
+        FederationError::Endpoint(error) => FederationError::Endpoint(error.clone()),
+        FederationError::TrustMarkRejected(rejection) => FederationError::TrustMarkRejected(rejection.clone()),
+        other => FederationError::EntityResolution(other.to_string()),
+    }
+}
+
+/// `error` with what it quotes of a fetched document cut as [`bounded_failure`] cuts a failure:
+/// the message of a kind that carries only one, and an endpoint's error code and description.
+fn bounded_error(error: FederationError) -> FederationError {
+    if let Some((kind, message)) = message_kind(&error) {
+        if message.len() <= MAX_FAILURE_LEN {
+            return error;
         }
-        FederationError::TrustChainValidation(message) => {
-            FederationError::TrustChainValidation(bounded_failure(message))
+        return kind(bounded_failure(message.to_owned()));
+    }
+    match error {
+        FederationError::Endpoint(mut endpoint) => {
+            if let Some(response) = endpoint.response.as_mut() {
+                response.error_description = bounded_failure(std::mem::take(&mut response.error_description));
+                if let crate::ErrorCode::Other(code) = &mut response.error {
+                    *code = bounded_failure(std::mem::take(code));
+                }
+            }
+            FederationError::Endpoint(endpoint)
         }
-        FederationError::EntityResolution(message) => FederationError::EntityResolution(bounded_failure(message)),
-        FederationError::MissingField(message) => FederationError::MissingField(bounded_failure(message)),
-        FederationError::InvalidMetadata(message) => FederationError::InvalidMetadata(bounded_failure(message)),
-        FederationError::InvalidTrustMark(message) => FederationError::InvalidTrustMark(bounded_failure(message)),
-        FederationError::Configuration(message) => FederationError::Configuration(bounded_failure(message)),
-        FederationError::InvalidJwtHeaderTyp(message) => FederationError::InvalidJwtHeaderTyp(bounded_failure(message)),
         other => other,
     }
 }
@@ -1097,8 +1154,8 @@ struct DiscoverySearch<'a> {
     trusted_anchors: &'a [EntityId],
     visited: HashSet<EntityId>,
     chain: Vec<String>,
-    configurations: HashMap<EntityId, Result<(String, EntityConfiguration), String>>,
-    statements: HashMap<(EntityId, EntityId), Result<String, String>>,
+    configurations: HashMap<EntityId, Result<(String, EntityConfiguration), FederationError>>,
+    statements: HashMap<(EntityId, EntityId), Result<String, FederationError>>,
     tries_left: usize,
     /// Whether all-chains discovery recorded that the budget was spent, which it does once.
     tries_spent_recorded: bool,

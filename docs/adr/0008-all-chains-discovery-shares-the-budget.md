@@ -25,14 +25,20 @@ included, decided how much work one call did (#115).
    and failures found until then.
 4. It tries a Superior listed twice once, and stops a path at 32 Superiors, after ending a
    chain at each, with a failure naming the Superior it stopped at.
-5. Each recorded failure keeps its kind, and of its message the first and last 512 bytes, so
-   that a large fetched value the message quotes is not copied into every failure.
+5. Each recorded failure keeps of its message, or of an error response's description, the first
+   and last 512 bytes, so that a large fetched value the message quotes is not copied into every
+   failure. It keeps its kind, also when a later path meets the same failed fetch in the cache,
+   except a `Jwt`, `Serialization`, `Http`, `Signing` or `Store` error met in the cache, which
+   cannot be copied and is recorded as `EntityResolution` with its message.
 
 ## Consequences
 
 - One call makes at most 256 tries of at most two requests each, besides the starting entity's
-  configuration, verifies at most 256 chains, and records at most 257 failures of about 1 KiB
-  each.
+  configuration, verifies at most 256 chains, and records at most two failures per try (a chain
+  that fails verification, and a path stopped at 32 Superiors) plus one for the budget, of about
+  1 KiB each.
+- Each chain keeps the statements on its path, and a successful response is not capped in size,
+  so the chains of one call can hold up to 256 copies of a large statement (#117).
 - A caller can tell a discovery that ran out of budget from one that found everything: the
   failure says so.
 - A federation with more than 256 Superior tries from one leaf returns only the chains found
