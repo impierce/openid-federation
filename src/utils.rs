@@ -237,9 +237,10 @@ pub struct TrustChainDiscoveryFailure {
     /// validation.
     pub entity_id: EntityId,
     /// Why the branch was skipped. Its message, or an error response's description, keeps the
-    /// first and last 512 bytes. A `Jwt`, `Serialization`, `Http`, `Signing` or `Store` error that
-    /// a later path meets in the discovery's cache is reported as
-    /// [`FederationError::EntityResolution`] with its message.
+    /// first and last 512 bytes; an error response's code is kept as sent, or the error response
+    /// dropped when its code is longer than 1 KiB. A `Jwt`, `Serialization`, `Http`, `Signing` or
+    /// `Store` error that a later path meets in the discovery's cache, or whose message is longer
+    /// than 1 KiB, is reported as [`FederationError::EntityResolution`] with its message.
     pub error: FederationError,
 }
 
@@ -497,19 +498,20 @@ impl FederationClient {
         Ok(discovery.chains)
     }
 
-    /// Discover every authenticated trust chain reachable from a starting entity, and report every
-    /// branch that had to be skipped.
+    /// Discover every authenticated trust chain reachable from a starting entity, and report each
+    /// branch it tried and had to skip.
     ///
     /// Walks the same branches and returns the same chains as
-    /// [`FederationClient::discover_all_trust_chains`]. In addition, every skipped branch is
-    /// recorded as a [`TrustChainDiscoveryFailure`]: a superior whose configuration, federation
-    /// fetch endpoint or subordinate statement could not be resolved, a loop, or a found chain that
-    /// failed [`TrustChain::try_new`]. This lets callers tell an entity without trust chains from
+    /// [`FederationClient::discover_all_trust_chains`]. In addition, each branch it tried and had
+    /// to skip is recorded as a [`TrustChainDiscoveryFailure`]: a superior whose configuration,
+    /// federation fetch endpoint or subordinate statement could not be resolved, a loop, a found
+    /// chain that failed [`TrustChain::try_new`], or a path stopped at 32 Superiors. This lets callers tell an entity without trust chains from
     /// one whose superiors could not be reached.
     ///
     /// Once 256 Superiors were tried, counting a Superior once on every path that tries it,
     /// discovery tries no further one and records a single failure that names the first Superior
-    /// it did not try. The chains and failures found until then are returned.
+    /// it did not try; the Superiors after it are not listed. The chains and failures found until
+    /// then are returned.
     ///
     /// # Returns
     /// The discovered chains and failures, which may both be empty. Fails only if the starting
@@ -1113,7 +1115,11 @@ fn copy_error(error: &FederationError) -> FederationError {
 }
 
 /// `error` with what it quotes of a fetched document cut as [`bounded_failure`] cuts a failure:
-/// the message of a kind that carries only one, and an endpoint's error code and description.
+/// the message of a kind that carries only one, and an endpoint's error description. An
+/// endpoint's error code is the server's machine-readable value and is never rewritten: an error
+/// response whose code is too long is dropped, keeping the status. Any other kind whose message
+/// is too long becomes [`FederationError::EntityResolution`] with that message cut, since it
+/// cannot be cut in place.
 fn bounded_error(error: FederationError) -> FederationError {
     if let Some((kind, message)) = message_kind(&error) {
         if message.len() <= MAX_FAILURE_LEN {
@@ -1123,15 +1129,25 @@ fn bounded_error(error: FederationError) -> FederationError {
     }
     match error {
         FederationError::Endpoint(mut endpoint) => {
+            let code_too_long = endpoint.response.as_ref().is_some_and(
+                |response| matches!(&response.error, crate::ErrorCode::Other(code) if code.len() > MAX_FAILURE_LEN),
+            );
+            if code_too_long {
+                endpoint.response = None;
+            }
             if let Some(response) = endpoint.response.as_mut() {
                 response.error_description = bounded_failure(std::mem::take(&mut response.error_description));
-                if let crate::ErrorCode::Other(code) = &mut response.error {
-                    *code = bounded_failure(std::mem::take(code));
-                }
             }
             FederationError::Endpoint(endpoint)
         }
-        other => other,
+        other => {
+            let message = other.to_string();
+            if message.len() <= MAX_FAILURE_LEN {
+                other
+            } else {
+                FederationError::EntityResolution(bounded_failure(message))
+            }
+        }
     }
 }
 
@@ -1203,6 +1219,43 @@ mod tests {
         assert!(!follows_redirect(Some(&https), &url("ftp://ta.example.org/fetch")));
         assert!(follows_redirect(Some(&http), &https));
         assert!(follows_redirect(Some(&http), &url("http://other.example.org/fetch")));
+    }
+
+    #[test]
+    fn bounded_error_keeps_the_endpoint_error_code_as_sent() {
+        let endpoint_error = |code: String, description: String| {
+            FederationError::Endpoint(Box::new(EndpointError {
+                url: Url::parse("https://ta.example.org/fetch").unwrap(),
+                status: 400,
+                response: Some(ErrorResponse::new(crate::ErrorCode::Other(code), description)),
+            }))
+        };
+
+        let FederationError::Endpoint(kept) = bounded_error(endpoint_error("x".repeat(1024), "d".repeat(5000))) else {
+            panic!("an endpoint error stays one");
+        };
+        let response = kept.response.expect("a code that fits is kept");
+        assert_eq!(response.error, crate::ErrorCode::Other("x".repeat(1024)));
+        assert!(response.error_description.len() < 1100);
+
+        let FederationError::Endpoint(dropped) = bounded_error(endpoint_error("x".repeat(1025), "short".into())) else {
+            panic!("an endpoint error stays one");
+        };
+        assert_eq!(dropped.status, 400);
+        assert_eq!(dropped.response, None, "a code too long to keep is not rewritten");
+    }
+
+    #[test]
+    fn bounded_error_bounds_kinds_that_wrap_other_errors() {
+        let short = bounded_error(FederationError::Store(crate::StoreError::msg("unavailable")));
+        assert!(matches!(short, FederationError::Store(_)), "{short:?}");
+
+        let long = bounded_error(FederationError::Store(crate::StoreError::msg("s".repeat(5000))));
+        let FederationError::EntityResolution(message) = long else {
+            panic!("expected EntityResolution, got {long:?}");
+        };
+        assert!(message.len() < 1100, "{} bytes", message.len());
+        assert!(message.contains(" … "));
     }
 
     #[test]

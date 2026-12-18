@@ -27,16 +27,20 @@ included, decided how much work one call did (#115).
    chain at each, with a failure naming the Superior it stopped at.
 5. Each recorded failure keeps of its message, or of an error response's description, the first
    and last 512 bytes, so that a large fetched value the message quotes is not copied into every
-   failure. It keeps its kind, also when a later path meets the same failed fetch in the cache,
-   except a `Jwt`, `Serialization`, `Http`, `Signing` or `Store` error met in the cache, which
-   cannot be copied and is recorded as `EntityResolution` with its message.
+   failure. An error response's code is kept as sent, or, when longer than 1 KiB, the error
+   response is dropped and only the status kept, since a rewritten code would no longer be the
+   server's. A failure keeps its kind, also when a later path meets the same failed fetch in the
+   cache, except a `Jwt`, `Serialization`, `Http`, `Signing` or `Store` error, which cannot be
+   copied or cut in place: met in the cache, or with a message over 1 KiB, it is recorded as
+   `EntityResolution` with its message.
 
 ## Consequences
 
 - One call makes at most 256 tries of at most two requests each, besides the starting entity's
   configuration, verifies at most 256 chains, and records at most two failures per try (a chain
-  that fails verification, and a path stopped at 32 Superiors) plus one for the budget, of about
-  1 KiB each.
+  that fails verification, and a path stopped at 32 Superiors) plus one for the budget. Of each,
+  the message or error description is cut to about 1 KiB; the failure's `entity_id` and an
+  endpoint error's URL are kept whole.
 - Each chain keeps the statements on its path, and a successful response is not capped in size,
   so the chains of one call can hold up to 256 copies of a large statement (#117).
 - A caller can tell a discovery that ran out of budget from one that found everything: the
