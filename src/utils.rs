@@ -25,8 +25,8 @@ pub trait HttpClient: Send + Sync {
     /// Return an error when no response arrived (a network failure, for example). An
     /// implementation may also return an error when the body of a 2xx response cannot be read or
     /// is too large; [`ReqwestHttpClient`] does, and returns an empty body for an unreadable error
-    /// response. An implementation should bound the body it reads: discovery keeps the statements
-    /// it fetched in every Trust Chain it returns, up to 256 of them.
+    /// response. An implementation should bound the body it reads: discovery keeps a copy of each
+    /// statement it fetched in every Trust Chain it returns that contains it.
     /// [`FederationClient`] turns a status other than 2xx into [`FederationError::Endpoint`],
     /// reading the error response of OpenID Federation 1.0,
     /// [Section 8.9](https://openid.net/specs/openid-federation-1_0.html#section-8.9), from the
@@ -190,9 +190,9 @@ impl ReqwestHttpClient {
 
     /// Read at most `bytes` from the body of a 2xx response, 1 MiB unless set; a longer body is
     /// refused with [`FederationError::ResponseTooLarge`], before it is read in full. Raise it to
-    /// list a federation of more Subordinates than fit in 1 MiB. Discovery keeps each statement
-    /// it fetched in every Trust Chain that contains it, up to 256 chains, so the limit bounds the
-    /// memory one discovery takes.
+    /// list a federation of more Subordinates than fit in 1 MiB. Discovery keeps a copy of each
+    /// statement it fetched in every Trust Chain that contains it; the limit bounds the size of
+    /// each such statement, not the number of chains or the memory of a whole discovery.
     pub fn with_max_body_size(mut self, bytes: usize) -> Self {
         self.max_body_size = bytes;
         self
