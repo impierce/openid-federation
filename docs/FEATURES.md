@@ -83,6 +83,7 @@ implements it; a planned row links to the GitHub issue that tracks it once one e
 | `https` only: the client fetches no other URL, and a Trust Chain's Entity Identifiers and federation endpoints use it before any metadata policy; `FederationClient::allow_insecure_http` for tests and local development |   ✅   | [Federation Entity](https://openid.net/specs/openid-federation-1_0.html#section-5.1.1)           | #55   |
 | Trust chain expiration (minimum `exp`)                                                               |   ✅   | [Calculating the Expiration Time of a Trust Chain](https://openid.net/specs/openid-federation-1_0.html#trust_lifetime) |       |
 | Injectable `HttpClient`; `reqwest` with `rustls` as the default                                       |   ✅   |                                                                                                                          |       |
+| Response size limit: 2xx bodies up to 1 MiB by default (`ReqwestHttpClient::with_max_body_size`), `FederationError::ResponseTooLarge` beyond |   ✅   |                                                                                                                          | #117  |
 | Error responses: `ErrorCode`, `ErrorResponse` served as `EndpointResponse`, parsed into `FederationError::Endpoint` |   ✅   | [Error Responses](https://openid.net/specs/openid-federation-1_0.html#section-8.9)                                       | #36   |
 
 ## Issuing side: Trust Anchors and Intermediate Entities
