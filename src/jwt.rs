@@ -80,6 +80,126 @@ impl JwtArtifactType {
     }
 }
 
+/// A `typ` an application defines for its own federation artifacts, such as a signed list it
+/// serves at an endpoint its `federation_entity` metadata advertises.
+///
+/// It must be a media type subtype with the `+jwt` structured syntax suffix (RFC 8725 Section
+/// 3.11), written without the `application/` prefix (RFC 7515 Section 4.1.9) and without
+/// parameters: `[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*` (RFC 6838 Section 4.2), at most 127 characters,
+/// ending in `+jwt` in any case. So `JWT`, `application/jwt`, a value with parameters or spaces,
+/// and any spelling of one of the specification's artifacts are refused: an application artifact
+/// cannot be produced or accepted as one of them without the checks [`JwtArtifactType`] brings.
+///
+/// [`OTHER_PROTOCOL_TYPS`] are refused too, since a Federation Entity Key SHOULD NOT be used in
+/// other protocols (Section 3.1.1).
+fn application_typ(typ: &str) -> FederationResult<&str> {
+    const ARTIFACTS: [JwtArtifactType; 7] = [
+        JwtArtifactType::EntityStatement,
+        JwtArtifactType::TrustMark,
+        JwtArtifactType::ResolveResponse,
+        JwtArtifactType::ExplicitRegistrationResponse,
+        JwtArtifactType::SignedJwkSet,
+        JwtArtifactType::TrustMarkDelegation,
+        JwtArtifactType::TrustMarkStatusResponse,
+    ];
+    // Every variant must be in ARTIFACTS: a new one breaks this match until it is added there.
+    const _: fn(JwtArtifactType) = |artifact| match artifact {
+        JwtArtifactType::EntityStatement
+        | JwtArtifactType::TrustMark
+        | JwtArtifactType::ResolveResponse
+        | JwtArtifactType::ExplicitRegistrationResponse
+        | JwtArtifactType::SignedJwkSet
+        | JwtArtifactType::TrustMarkDelegation
+        | JwtArtifactType::TrustMarkStatusResponse => {}
+    };
+
+    let refuse = |reason: &str| {
+        Err(FederationError::Configuration(format!(
+            "application typ {typ:?} {reason}"
+        )))
+    };
+    let restricted_name = typ.len() <= 127
+        && typ.bytes().next().is_some_and(|first| first.is_ascii_alphanumeric())
+        && typ
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte));
+    if !restricted_name {
+        return refuse(
+            "is not a media type subtype: 1 to 127 of A-Z a-z 0-9 ! # $ & ^ _ . + -, starting with a letter or digit, \
+             with no application/ prefix and no parameters",
+        );
+    }
+    let lowercase = typ.to_ascii_lowercase();
+    if !lowercase.ends_with("+jwt") || lowercase == "+jwt" {
+        return refuse("does not end in +jwt after a name of its own");
+    }
+    if let Some(artifact) = ARTIFACTS.iter().find(|artifact| artifact.header_value() == lowercase) {
+        return Err(FederationError::Configuration(format!(
+            "typ {typ:?} is the typ of the specification's {artifact:?} artifact; use JwtArtifactType::{artifact:?}"
+        )));
+    }
+    if let Some((_, protocol)) = OTHER_PROTOCOL_TYPS.iter().find(|(other, _)| *other == lowercase) {
+        return Err(FederationError::Configuration(format!(
+            "typ {typ:?} is the typ of {protocol}, which a Federation Entity Key SHOULD NOT sign (Section 3.1.1)"
+        )));
+    }
+    Ok(typ)
+}
+
+/// `typ` values of other protocols that the specification itself shows next to federation
+/// artifacts, with what they are. Other protocols' `typ` values are the application's to avoid.
+const OTHER_PROTOCOL_TYPS: [(&str, &str); 1] = [(
+    "oauth-authz-req+jwt",
+    "a Request Object, which the RP signs with the keys of its openid_relying_party metadata (Section 12.1.1.1)",
+)];
+
+/// The `typ` a JWT is signed or verified under: one of the specification's artifacts, or an
+/// application's own (checked by [`application_typ`]).
+#[derive(Clone, Copy)]
+enum ExpectedTyp<'a> {
+    Artifact(JwtArtifactType),
+    Application(&'a str),
+}
+
+impl ExpectedTyp<'_> {
+    /// The `typ` header value a JWT of this kind carries.
+    fn header_value(&self) -> &str {
+        match self {
+            Self::Artifact(artifact_type) => artifact_type.header_value(),
+            Self::Application(typ) => typ,
+        }
+    }
+
+    /// Check a header's `typ` against this kind, as [`JwtArtifactType::validate_header_typ`] does.
+    fn validate_header_typ(&self, header_typ: Option<&str>) -> FederationResult<()> {
+        match self {
+            Self::Artifact(artifact_type) => artifact_type.validate_header_typ(header_typ),
+            Self::Application(expected) => match header_typ {
+                Some(actual) if actual == *expected => Ok(()),
+                Some(actual) => Err(FederationError::InvalidJwtHeaderTyp(format!(
+                    "JWT 'typ' mismatch: expected '{expected}', got '{actual}'"
+                ))),
+                None => Err(FederationError::InvalidJwtHeaderTyp(format!(
+                    "JWT header missing required 'typ' claim (expected: {expected})"
+                ))),
+            },
+        }
+    }
+
+    /// Whether the artifact may omit `exp`: Trust Marks and delegations without `exp` do not
+    /// expire (Sections 7.1 and 7.2.1), and a Trust Mark Status Response has none (Section 8.4.2).
+    fn exp_optional(&self) -> bool {
+        matches!(
+            self,
+            Self::Artifact(
+                JwtArtifactType::TrustMark
+                    | JwtArtifactType::TrustMarkDelegation
+                    | JwtArtifactType::TrustMarkStatusResponse
+            )
+        )
+    }
+}
+
 /// JWT Header with federation-specific extensions.
 ///
 /// Reference: OpenID Federation 1.0 - Section 3.1.3 Entity Statement Format
@@ -183,15 +303,17 @@ struct TimeClaims {
 }
 
 impl TimeClaims {
-    /// Applies `validation`'s time checks the way `jsonwebtoken` does, including its leeway, and
-    /// checks that `iat`, when present, is not later than now plus the same leeway: the current
-    /// time MUST be after the time a statement was issued (Sections 3.2.1 and 10.2), and
-    /// `jsonwebtoken` does not check `iat`.
+    /// Applies `validation`'s time checks the way `jsonwebtoken` does, including its leeway and
+    /// `reject_tokens_expiring_in_less_than`, which refuses a JWT that expires within that many
+    /// seconds, and checks that `iat`, when present, is not later than now plus the same leeway:
+    /// the current time MUST be after the time a statement was issued (Sections 3.2.1 and 10.2),
+    /// and `jsonwebtoken` does not check `iat`.
     fn validate(&self, validation: &Validation) -> FederationResult<()> {
         use jsonwebtoken::errors::{Error, ErrorKind};
 
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let leeway = i64::try_from(validation.leeway).unwrap_or(i64::MAX);
+        let margin = i64::try_from(validation.reject_tokens_expiring_in_less_than).unwrap_or(i64::MAX);
 
         for (claim, value) in [("exp", self.exp), ("nbf", self.nbf)] {
             if value.is_none() && validation.required_spec_claims.contains(claim) {
@@ -200,7 +322,7 @@ impl TimeClaims {
         }
         if validation.validate_exp {
             if let Some(exp) = self.exp {
-                if exp < now.saturating_sub(leeway) {
+                if exp.saturating_sub(margin) < now.saturating_sub(leeway) {
                     return Err(Error::from(ErrorKind::ExpiredSignature).into());
                 }
             }
@@ -273,10 +395,62 @@ impl JwtProcessor {
         artifact_type: JwtArtifactType,
         kid: Option<String>,
     ) -> FederationResult<String> {
+        self.sign(claims, key, algorithm, ExpectedTyp::Artifact(artifact_type), kid)
+    }
+
+    /// [`sign_jwt`](Self::sign_jwt) under `typ`, a `typ` the application defines for its own
+    /// federation artifacts, such as `example-list+jwt`.
+    ///
+    /// A Federation Entity Key SHOULD NOT be used in other protocols (Section 3.1.1). Signing an
+    /// application's own federation artifacts with it is the application's decision; the explicit
+    /// `typ` keeps them apart from the specification's artifacts, and from each other when each
+    /// names its own. It does not keep the key out of other protocols: only `oauth-authz-req+jwt`,
+    /// the Request Object the specification shows (Section 12.1.1.1), is refused, and other
+    /// protocols' `typ` values, such as `dpop+jwt` or `at+jwt`, are the application's to avoid.
+    ///
+    /// Like [`sign_jwt`](Self::sign_jwt), it takes any key `jsonwebtoken` takes, a symmetric (HMAC)
+    /// one included. A Federation Entity Key is asymmetric: [`sign_federation_jwt_with_typ`] signs
+    /// with one.
+    ///
+    /// # Errors
+    ///
+    /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
+    /// `+jwt` media type subtype, the `typ` of one of the specification's artifacts, for which [`sign_jwt`](Self::sign_jwt) and its
+    /// [`JwtArtifactType`] apply, or `oauth-authz-req+jwt`; and the errors of [`sign_jwt`](Self::sign_jwt).
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 3.1.1
+    /// (<https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>) and RFC 8725
+    /// Section 3.11 (<https://www.rfc-editor.org/rfc/rfc8725#section-3.11>)
+    pub fn sign_jwt_with_typ<T: Serialize>(
+        &self,
+        claims: &T,
+        key: &EncodingKey,
+        algorithm: Algorithm,
+        typ: &str,
+        kid: Option<String>,
+    ) -> FederationResult<String> {
+        self.sign(
+            claims,
+            key,
+            algorithm,
+            ExpectedTyp::Application(application_typ(typ)?),
+            kid,
+        )
+    }
+
+    /// Sign `claims` with `key` under the `typ` of `typ`; the shared path of the `sign_jwt*` functions.
+    fn sign<T: Serialize>(
+        &self,
+        claims: &T,
+        key: &EncodingKey,
+        algorithm: Algorithm,
+        typ: ExpectedTyp<'_>,
+        kid: Option<String>,
+    ) -> FederationResult<String> {
         let mut header = Header::new(algorithm);
         header.kid = kid;
         // Set the federation-specific typ header (not the generic "JWT" value)
-        header.typ = Some(artifact_type.header_value().to_string());
+        header.typ = Some(typ.header_value().to_string());
 
         encode(&header, claims, key).map_err(FederationError::from)
     }
@@ -305,9 +479,51 @@ impl JwtProcessor {
         algorithm: Algorithm,
         artifact_type: JwtArtifactType,
     ) -> FederationResult<T> {
+        self.verify(token, key, algorithm, ExpectedTyp::Artifact(artifact_type))
+    }
+
+    /// [`verify_jwt`](Self::verify_jwt) for a JWT under `typ`, a `typ` the application defines
+    /// for its own federation artifacts. `exp` is required unless the processor's validation says
+    /// otherwise, and is checked with `nbf` and `iat` as for the specification's artifacts.
+    ///
+    /// The header's `typ` must be exactly `typ`, as for the specification's artifacts: another
+    /// case or an `application/` prefix, which RFC 7515 Section 4.1.9 lets a recipient accept, is
+    /// refused.
+    ///
+    /// Like [`verify_jwt`](Self::verify_jwt), it takes any key `jsonwebtoken` takes, a symmetric
+    /// (HMAC) one included. [`verify_jwt_with_jwks_typ`](Self::verify_jwt_with_jwks_typ) refuses a
+    /// symmetric key in a `jwks`.
+    ///
+    /// # Errors
+    ///
+    /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
+    /// `+jwt` media type subtype, the `typ` of one of the specification's artifacts, or `oauth-authz-req+jwt`, and the errors of [`verify_jwt`](Self::verify_jwt), among them
+    /// [`FederationError::InvalidJwtHeaderTyp`] when the header's `typ` is not exactly `typ`.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 3.1.1
+    /// (<https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>) and RFC 8725
+    /// Section 3.11 (<https://www.rfc-editor.org/rfc/rfc8725#section-3.11>)
+    pub fn verify_jwt_with_typ<T: for<'de> Deserialize<'de>>(
+        &self,
+        token: &str,
+        key: &DecodingKey,
+        algorithm: Algorithm,
+        typ: &str,
+    ) -> FederationResult<T> {
+        self.verify(token, key, algorithm, ExpectedTyp::Application(application_typ(typ)?))
+    }
+
+    /// Check `typ`, the signature and the time claims; the shared path of the `verify_jwt*` functions.
+    fn verify<T: for<'de> Deserialize<'de>>(
+        &self,
+        token: &str,
+        key: &DecodingKey,
+        algorithm: Algorithm,
+        typ: ExpectedTyp<'_>,
+    ) -> FederationResult<T> {
         // First validate the typ header before decoding
         let header = jsonwebtoken::decode_header(token)?;
-        artifact_type.validate_header_typ(header.typ.as_deref())?;
+        typ.validate_header_typ(header.typ.as_deref())?;
 
         let mut validation = self.validation.clone();
         validation.algorithms = vec![algorithm];
@@ -317,14 +533,7 @@ impl JwtProcessor {
         // missing. It only verifies the signature here; `exp` and `nbf` are checked below instead,
         // with the same settings.
         let mut time_validation = validation.clone();
-        if matches!(
-            artifact_type,
-            JwtArtifactType::TrustMark
-                | JwtArtifactType::TrustMarkDelegation
-                | JwtArtifactType::TrustMarkStatusResponse
-        ) {
-            // A Trust Mark or a delegation without `exp` does not expire (Sections 7.1 and 7.2.1),
-            // and a Trust Mark Status Response has no `exp` (Section 8.4.2).
+        if typ.exp_optional() {
             time_validation.required_spec_claims.remove("exp");
         }
         validation.validate_exp = false;
@@ -368,9 +577,45 @@ impl JwtProcessor {
         jwks: &JwkSet,
         artifact_type: JwtArtifactType,
     ) -> FederationResult<T> {
+        self.verify_with_jwks(token, jwks, ExpectedTyp::Artifact(artifact_type))
+    }
+
+    /// [`verify_jwt_with_jwks`](Self::verify_jwt_with_jwks) for a JWT under `typ`, a `typ` the
+    /// application defines for its own federation artifacts, such as a signed list verified
+    /// against its issuer's `jwks`. The header's `typ` must be exactly `typ`, as in
+    /// [`verify_jwt_with_typ`](Self::verify_jwt_with_typ).
+    ///
+    /// # Errors
+    ///
+    /// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a
+    /// `+jwt` media type subtype, the `typ` of one of the specification's artifacts, or `oauth-authz-req+jwt`, [`FederationError::InvalidSubordinateStatement`] when the key
+    /// the `kid` names is a symmetric (`oct`) key, and the errors of
+    /// [`verify_jwt_with_jwks`](Self::verify_jwt_with_jwks). The key errors share the variant of
+    /// the specification's statements, though the JWT is the application's.
+    ///
+    /// Reference: OpenID Federation 1.0 - Section 3.1.1
+    /// (<https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>) and RFC 8725
+    /// Section 3.11 (<https://www.rfc-editor.org/rfc/rfc8725#section-3.11>)
+    pub fn verify_jwt_with_jwks_typ<T: for<'de> Deserialize<'de>>(
+        &self,
+        token: &str,
+        jwks: &JwkSet,
+        typ: &str,
+    ) -> FederationResult<T> {
+        self.verify_with_jwks(token, jwks, ExpectedTyp::Application(application_typ(typ)?))
+    }
+
+    /// Pick the key the header's `kid` names in `jwks` and [`verify`](Self::verify) with it; the
+    /// shared path of the `verify_jwt_with_jwks*` functions.
+    fn verify_with_jwks<T: for<'de> Deserialize<'de>>(
+        &self,
+        token: &str,
+        jwks: &JwkSet,
+        typ: ExpectedTyp<'_>,
+    ) -> FederationResult<T> {
         // First validate the typ header before attempting key verification
         let header = jsonwebtoken::decode_header(token)?;
-        artifact_type.validate_header_typ(header.typ.as_deref())?;
+        typ.validate_header_typ(header.typ.as_deref())?;
 
         let kid = match header.kid.as_deref() {
             None => {
@@ -392,7 +637,14 @@ impl JwtProcessor {
             .ok_or_else(|| {
                 FederationError::InvalidSubordinateStatement(format!("no key in the jwks has the kid {kid:?}"))
             })?;
-        self.verify_jwt(token, &jwk.to_decoding_key()?, header.alg, artifact_type)
+        // A symmetric key would let anyone who reads the set sign with it, so it never verifies
+        // an application artifact; a JWK Set only carries public keys (`JwkSet::validate`).
+        if matches!(typ, ExpectedTyp::Application(_)) && jwk.kty == "oct" {
+            return Err(FederationError::InvalidSubordinateStatement(format!(
+                "the key {kid:?} is a symmetric key; a jwks may only carry public keys"
+            )));
+        }
+        self.verify(token, &jwk.to_decoding_key()?, header.alg, typ)
     }
 }
 
@@ -520,6 +772,46 @@ pub async fn sign_federation_jwt<T: Serialize + ?Sized>(
     artifact_type: JwtArtifactType,
     signer: &dyn Signer,
 ) -> FederationResult<String> {
+    sign_with_federation_key(claims, ExpectedTyp::Artifact(artifact_type), signer).await
+}
+
+/// [`sign_federation_jwt`] under `typ`, a `typ` the application defines for its own federation
+/// artifacts, such as a signed list it serves at an endpoint its `federation_entity` metadata
+/// advertises. The artifact gets the same header and checks as the specification's: `kid` names
+/// the signer's key, the key is asymmetric, and each claim is named once.
+///
+/// A Federation Entity Key SHOULD NOT be used in other protocols (Section 3.1.1). Signing an
+/// application's own federation artifacts with it is the application's decision; the explicit
+/// `typ` keeps them apart from the specification's artifacts, and from each other when each
+/// names its own. It does not keep the key out of other protocols: only `oauth-authz-req+jwt`, the
+/// Request Object the specification shows (Section 12.1.1.1), is refused, and other protocols'
+/// `typ` values, such as `dpop+jwt` or `at+jwt`, are the application's to avoid.
+/// [`JwtProcessor::verify_jwt_with_jwks_typ`] verifies them.
+///
+/// # Errors
+///
+/// [`FederationError::Configuration`] when `typ` is not an application `typ`: not a `+jwt`
+/// media type subtype, the `typ` of one of the specification's artifacts, for which [`sign_federation_jwt`] and its [`JwtArtifactType`]
+/// apply, or `oauth-authz-req+jwt`; and the errors of [`sign_federation_jwt`].
+///
+/// Reference: OpenID Federation 1.0 - Section 3.1.1
+/// (<https://openid.net/specs/openid-federation-1_0.html#section-3.1.1>) and RFC 8725 Section 3.11
+/// (<https://www.rfc-editor.org/rfc/rfc8725#section-3.11>)
+pub async fn sign_federation_jwt_with_typ<T: Serialize + ?Sized>(
+    claims: &T,
+    typ: &str,
+    signer: &dyn Signer,
+) -> FederationResult<String> {
+    sign_with_federation_key(claims, ExpectedTyp::Application(application_typ(typ)?), signer).await
+}
+
+/// Sign `claims` with `signer` under the `typ` of `typ`, with the signer's `alg` and `kid`; the
+/// shared path of the `sign_federation_jwt*` functions.
+async fn sign_with_federation_key<T: Serialize + ?Sized>(
+    claims: &T,
+    typ: ExpectedTyp<'_>,
+    signer: &dyn Signer,
+) -> FederationResult<String> {
     if signer.kid().is_empty() {
         return Err(FederationError::Configuration(
             "a federation artifact must name its signing key, but the signer's kid is empty".to_string(),
@@ -535,7 +827,7 @@ pub async fn sign_federation_jwt<T: Serialize + ?Sized>(
     let payload = serde_json::to_vec(claims)?;
     unique_top_level_members(&payload)?;
     let mut header = Header::new(signer.alg());
-    header.typ = Some(artifact_type.header_value().to_string());
+    header.typ = Some(typ.header_value().to_string());
     header.kid = Some(signer.kid().to_string());
     sign_payload(&header, &payload, signer).await
 }
