@@ -19,6 +19,9 @@ const NAMED_MEMBERS: [&str; 21] = [
 /// (RFC 8037 Section 2), and `k` for `oct` (RFC 7518 Section 6.4.1).
 const PRIVATE_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 
+/// The length of an Ed25519 public key in bytes (RFC 8032 Section 5.1.5).
+const ED25519_PUBLIC_KEY_LEN: usize = 32;
+
 /// JSON Web Key as defined in RFC 7517.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Jwk {
@@ -312,6 +315,17 @@ impl Jwk {
                     .x
                     .as_ref()
                     .ok_or_else(|| FederationError::InvalidMetadata("OKP key missing public key 'x'".to_string()))?;
+                // `jsonwebtoken`'s `rust_crypto` backend slices the key to 32 bytes when it verifies, and
+                // panics on a shorter one.
+                let len = URL_SAFE_NO_PAD
+                    .decode(x)
+                    .map_err(|_| FederationError::InvalidMetadata("Invalid base64 in OKP public key 'x'".to_string()))?
+                    .len();
+                if len != ED25519_PUBLIC_KEY_LEN {
+                    return Err(FederationError::InvalidMetadata(format!(
+                        "Ed25519 public key 'x' has {len} bytes, expected {ED25519_PUBLIC_KEY_LEN}"
+                    )));
+                }
                 DecodingKey::from_ed_components(x)
                     .map_err(|e| FederationError::InvalidMetadata(format!("Failed to create OKP decoding key: {}", e)))
             }
@@ -677,6 +691,21 @@ mod tests {
 
     fn set(keys: Vec<Jwk>) -> JwkSet {
         JwkSet { keys }
+    }
+
+    /// RFC 8037 Section 2: `x` carries the public key, 32 octets for Ed25519 (RFC 8032 Section
+    /// 5.1.5). A key of another length must not reach the crypto backend, which may panic on it.
+    #[test]
+    fn ed25519_key_of_another_length_fails() {
+        for len in [0, 1, 31, 33, 64] {
+            let x = URL_SAFE_NO_PAD.encode(vec![2; len]);
+            let key = jwk(json!({ "kty": "OKP", "crv": "Ed25519", "x": x }));
+            let error = key.to_decoding_key().expect_err("a key of another length fails");
+            assert!(error.to_string().contains(&format!("has {len} bytes")), "{error}");
+        }
+        let x = URL_SAFE_NO_PAD.encode([2; 32]);
+        let key = jwk(json!({ "kty": "OKP", "crv": "Ed25519", "x": x }));
+        assert!(key.to_decoding_key().is_ok());
     }
 
     fn rsa_public(kid: &str) -> Jwk {
