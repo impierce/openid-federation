@@ -27,8 +27,8 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-openid-federation = "0.3"
-jsonwebtoken = { version = "11.1", default-features = false, features = ["aws_lc_rs"] }
+openid-federation = "0.5"
+jsonwebtoken = { version = "12.0", default-features = false, features = ["aws_lc_rs"] }
 ```
 
 The crate signs and verifies with [`jsonwebtoken`](https://docs.rs/jsonwebtoken) but leaves its crypto backend to the application.

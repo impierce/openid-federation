@@ -39,6 +39,7 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 dbg_macro = "warn"
+unwrap_used = "warn"
 todo = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
