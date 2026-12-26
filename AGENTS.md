@@ -19,6 +19,7 @@
 - Time claims are NumericDates, read and checked by this crate, not by `jsonwebtoken` (ADR 0003).
 - Discovery is best-effort and explicit about failures. Anchored discovery tries every path until one chain verifies and otherwise names why each failed; all-chains discovery records every skipped branch in `TrustChainDiscovery`. Never drop an error silently.
 - No git or path dependencies; `cargo publish --dry-run` must pass on every pull request.
+- No `unwrap` outside tests (Clippy's `unwrap_used`): return an error, or use `expect` with the reason it cannot fail.
 - `unsafe_code = "forbid"`, clippy clean under `-D warnings`, `cargo doc` clean under `-D warnings`, and the MSRV in `rust-version` of `Cargo.toml` compiles.
 
 ## Agent skills
